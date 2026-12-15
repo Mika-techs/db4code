@@ -1095,7 +1095,10 @@ TIME TIME_FORMAT TIME_TO_SEC TIMEDIFF TIMESTAMP TIMESTAMPADD TIMESTAMPDIFF TO_BA
 UNHEX UNIX_TIMESTAMP UPPER UTC_DATE UTC_TIMESTAMP UUID UUID_SHORT VARIANCE VERSION WEEK WEEKDAY YEAR YEARWEEK`
     .split(/\s+/);
 
+const ddl = require('./mysql-ddl')({ quoteIdent, quoteString, qualify, writeIdent });
+
 module.exports = {
+    ...ddl,
     id: 'mysql',
     label: 'MySQL / MariaDB',
     defaultPort: 3306,

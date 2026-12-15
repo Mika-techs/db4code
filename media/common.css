@@ -65,3 +65,62 @@ a, .link {
 a:hover, .link:hover {
     text-decoration: underline;
 }
+
+/* modal dialog with a statement preview (table editor, designer) */
+
+.overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+}
+
+.dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: min(900px, calc(100vw - 40px));
+    max-height: calc(100vh - 40px);
+    padding: 12px 14px;
+    outline: none;
+    color: var(--vscode-editorWidget-foreground, var(--vscode-foreground, #ccc));
+    background: var(--vscode-editorWidget-background, #252526);
+    border: 1px solid var(--vscode-editorWidget-border, var(--vscode-widget-border, #454545));
+    box-shadow: 0 0 8px 2px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+}
+
+.dialog-title {
+    font-weight: 600;
+}
+
+.dialog-warn {
+    padding: 4px 8px;
+    color: var(--vscode-inputValidation-warningForeground, var(--vscode-foreground, #ccc));
+    background: var(--vscode-inputValidation-warningBackground, #352a05);
+    border: 1px solid var(--vscode-inputValidation-warningBorder, #b89500);
+}
+
+.preview-sql {
+    flex: 1;
+    min-height: 60px;
+    margin: 0;
+    padding: 6px 8px;
+    overflow: auto;
+    white-space: pre;
+    user-select: text;
+    font-family: var(--vscode-editor-font-family, monospace);
+    font-size: var(--vscode-editor-font-size, 13px);
+    background: var(--vscode-textCodeBlock-background, var(--vscode-editor-background, #1e1e1e));
+}
+
+.dialog-note {
+    color: var(--vscode-descriptionForeground, #999);
+}
+
+.dialog-buttons {
+    display: flex;
+    gap: 8px;
+}

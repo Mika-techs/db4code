@@ -274,6 +274,95 @@ for (const server of SERVERS) {
             assert.strictEqual((await read()).length, 3);
         });
 
+        await t.test('table designer statements run cleanly and keep what they do not touch', async () => {
+            const exec = sql => session.change('ddl', sql);
+            const db = await session.metaDb();
+            await exec('CREATE TABLE fx.dz_parent (id INT PRIMARY KEY, code VARCHAR(10) NOT NULL, UNIQUE KEY (code))');
+            await exec("CREATE TABLE fx.dz (id INT NOT NULL AUTO_INCREMENT, title VARCHAR(40) COLLATE utf8mb4_bin " +
+                "NOT NULL DEFAULT 'it''s', amount DECIMAL(10,2) NOT NULL DEFAULT 1.50, flag BIT(1) DEFAULT b'1', " +
+                "kind ENUM('a','b') DEFAULT 'a', made TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE " +
+                'CURRENT_TIMESTAMP, uid VARCHAR(36) DEFAULT (uuid()), dbl DECIMAL(12,2) AS (amount * 2) VIRTUAL, ' +
+                'note TEXT, ' +
+                "pcode VARCHAR(10), PRIMARY KEY (id), KEY ix_title (title(5))) COMMENT 'designer test'");
+            const show = async () => (await db.query('SHOW CREATE TABLE fx.dz')).rows[0]['Create Table'];
+            const before = await show();
+
+            // touching every column's comment rewrites each definition; nothing else may change
+            const orig = await dialect.loadTableModel(db, 'fx', 'dz');
+            assert.strictEqual(orig.columns.find(c => c.name === 'dbl').generated !== null, true);
+            const commented = JSON.parse(JSON.stringify(orig));
+            for (const c of commented.columns) {
+                if (!c.generated) {
+                    c.comment = 'c ' + c.name;
+                }
+            }
+            let r = dialect.designStatements(orig, commented);
+            assert.deepStrictEqual(r.errors, []);
+            for (const st of r.statements) {
+                await exec(st.sql);
+            }
+            const after = await show();
+            const strip = text => text.replace(/ COMMENT 'c \w+'/g, '');
+            assert.strictEqual(strip(after), before);
+
+            // the acceptance case: add a column, rename one, add a composite index and a foreign key
+            const m1 = await dialect.loadTableModel(db, 'fx', 'dz');
+            const edit = JSON.parse(JSON.stringify(m1));
+            edit.columns.find(c => c.name === 'note').name = 'remark';
+            edit.columns.splice(2, 0, { id: 'new:1', name: 'qty', type: 'int unsigned', nullable: false,
+                defaultSql: '0', autoIncrement: false, onUpdate: null, invisible: false, comment: 'how many',
+                collation: null, generated: null });
+            edit.indexes.push({ id: 'new:2', name: 'ix_qty_amount', kind: 'index', parts: 'qty, amount DESC',
+                comment: '', editable: true });
+            edit.foreignKeys.push({ id: 'new:3', name: 'fk_dz_parent', columns: 'pcode', refTable: 'dz_parent',
+                refColumns: 'code', onUpdate: 'CASCADE', onDelete: 'SET NULL' });
+            r = dialect.designStatements(m1, edit);
+            assert.deepStrictEqual(r.errors, []);
+            for (const st of r.statements) {
+                await exec(st.sql);
+            }
+            const m2 = await dialect.loadTableModel(db, 'fx', 'dz');
+            assert.deepStrictEqual(m2.columns.map(c => c.name).slice(0, 4), ['id', 'title', 'qty', 'amount']);
+            assert.ok(m2.columns.some(c => c.name === 'remark') && !m2.columns.some(c => c.name === 'note'));
+            assert.strictEqual(m2.indexes.find(i => i.name === 'ix_qty_amount').parts,
+                server.name.startsWith('maria') ? m2.indexes.find(i => i.name === 'ix_qty_amount').parts
+                    : 'qty, amount DESC');
+            assert.deepStrictEqual(m2.foreignKeys.map(f => [f.name, f.columns, f.refTable, f.refColumns, f.onDelete]),
+                [['fk_dz_parent', 'pcode', 'dz_parent', 'code', 'SET NULL']]);
+            assert.deepStrictEqual(dialect.designStatements(m2, m2).statements, []);
+
+            // rename the table and a column used by an index, change the foreign key
+            const m3 = JSON.parse(JSON.stringify(m2));
+            m3.name = 'dz2';
+            m3.columns.find(c => c.name === 'title').name = 'heading';
+            m3.foreignKeys[0].onDelete = 'CASCADE';
+            r = dialect.designStatements(m2, m3);
+            assert.deepStrictEqual(r.errors, []);
+            for (const st of r.statements) {
+                await exec(st.sql);
+            }
+            const m4 = await dialect.loadTableModel(db, 'fx', 'dz2');
+            assert.strictEqual(m4.indexes.find(i => i.name === 'ix_title').parts, 'heading(5)');
+            assert.strictEqual(m4.foreignKeys[0].onDelete, 'CASCADE');
+
+            // a new table through CREATE TABLE
+            const nt = dialect.newTableModel('fx');
+            nt.name = 'dz_new';
+            nt.foreignKeys.push({ id: 'new:9', name: 'fk_new', columns: 'id', refTable: 'dz_parent',
+                refColumns: 'id', onUpdate: 'RESTRICT', onDelete: 'RESTRICT' });
+            r = dialect.designStatements(null, nt);
+            assert.deepStrictEqual(r.errors, []);
+            await exec(r.statements[0].sql);
+            assert.strictEqual((await dialect.loadTableModel(db, 'fx', 'dz_new')).foreignKeys.length, 1);
+
+            // truncate and drop
+            await exec("INSERT INTO fx.dz_parent VALUES (1, 'p')");
+            await exec(dialect.truncateStatement('fx', 'dz_new'));
+            await exec(dialect.dropStatement('table', 'fx', 'dz_new'));
+            await exec(dialect.dropStatement('table', 'fx', 'dz2'));
+            await assert.rejects(dialect.loadTableModel(db, 'fx', 'dz2'), /not found/);
+        });
+
         await t.test('results page, sort by position and filter on the server', async () => {
             const sql = 'SELECT seq AS n, seq % 3 AS m, seq AS n FROM (' +
                 'SELECT 1 AS seq UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5) s';

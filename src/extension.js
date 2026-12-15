@@ -21,6 +21,8 @@ const { describeValue, hexDump } = require('./value-content');
 const { FORMATS, formatCopy } = require('./copy-formats');
 const { findParams, paramNames, substitute } = require('./params');
 const { SqlLanguage } = require('./language');
+const { openDesigner } = require('./designer');
+const { openDiagram } = require('./erd');
 const { openTableEditor, activeTableEditor, tableEditorsOf, VIEW_TYPE: TABLE_VIEW } = require('./table-editor');
 
 const BINDINGS_KEY = 'db4code.bindings';
@@ -945,6 +947,78 @@ class Extension {
         this.explorer.refresh(node);
     }
 
+    /** After DDL: drop cached metadata of the schema (all schemas when none given) and refresh the tree. */
+    schemaChanged(connId, schema) {
+        const l = this.lives.get(connId);
+        if (l) {
+            l.meta.invalidate(schema);
+        }
+        this.explorer.refresh();
+    }
+
+    openTable(def, schema, table, kind) {
+        return openTableEditor(this, def, schema, table, kind);
+    }
+
+    /** Explorer nodes a command acts on: the multi-selection when the clicked node is part of it. */
+    nodesOf(node, nodes) {
+        const list = nodes && nodes.length && nodes.includes(node) ? nodes : [node];
+        return list.filter(n => n && n.connId === node.connId);
+    }
+
+    /** Truncate or drop explorer objects after a modal that names them. */
+    async destroy(action, node, nodes) {
+        const DROPPABLE = new Set(['schema', 'table', 'view', 'procedure', 'function', 'trigger', 'event']);
+        const list = this.nodesOf(node, nodes).filter(n => (action === 'truncate' ? n.kind === 'table'
+            : DROPPABLE.has(n.kind)));
+        if (!list.length) {
+            return;
+        }
+        const def = this.defOf(list[0]);
+        if (def.readOnly) {
+            vscode.window.showWarningMessage(`"${def.name}" is a read-only connection.`);
+            return;
+        }
+        const label = n => (n.kind === 'schema' ? `schema ${n.schema}` : `${n.kind} ${n.schema}.${n.name}`);
+        const verb = action === 'truncate' ? 'Truncate' : 'Drop';
+        const what = list.length === 1 ? label(list[0]) : `${list.length} objects`;
+        const effect = action === 'truncate' ? 'All rows are deleted.'
+            : list.some(n => n.kind === 'schema') ? 'The schema is deleted with every table and all data in it.'
+                : list.some(n => n.kind === 'table') ? 'The table is deleted with all its rows.' : 'It is deleted.';
+        const detail = [
+            list.length > 1 ? list.map(label).join('\n') : '',
+            `${effect} This cannot be undone.`,
+            def.production ? `"${def.name}" is a production connection.` : '',
+        ].filter(Boolean).join('\n\n');
+        const go = await vscode.window.showWarningMessage(`${verb} ${what}?`, { modal: true, detail }, verb);
+        if (go !== verb) {
+            return;
+        }
+        const { session } = this.live(def.id);
+        const d = session.dialect;
+        let done = 0;
+        try {
+            for (const n of list) {
+                const sql = action === 'truncate' ? d.truncateStatement(n.schema, n.name)
+                    : d.dropStatement(n.kind, n.schema, n.name);
+                await session.change('db4code-ddl', sql);
+                this.log(`${def.name}: ${sql}`);
+                done++;
+            }
+        } catch (err) {
+            vscode.window.showErrorMessage(`${verb} ${label(list[done])} failed: ${d.describeError(err).message}` +
+                (done ? ` (${done} done before)` : ''));
+        } finally {
+            const schemas = new Set(list.map(n => n.schema));
+            for (const sch of schemas) {
+                this.schemaChanged(def.id, list.some(n => n.kind === 'schema') ? undefined : sch);
+            }
+        }
+        if (done === list.length) {
+            vscode.window.setStatusBarMessage(`${verb === 'Drop' ? 'Dropped' : 'Truncated'} ${what}.`, 4000);
+        }
+    }
+
     async deleteConnection(def) {
         const go = await vscode.window.showWarningMessage(`Delete connection "${def.name}"?`,
             { modal: true, detail: 'Its saved password is removed too. The databases are not touched.' }, 'Delete');
@@ -1053,7 +1127,7 @@ class Extension {
         });
 
         const tree = this.tree = vscode.window.createTreeView('db4code.explorer',
-            { treeDataProvider: this.explorer, showCollapseAll: true });
+            { treeDataProvider: this.explorer, showCollapseAll: true, canSelectMany: true });
         c.subscriptions.push(tree);
         c.subscriptions.push(vscode.window.registerWebviewViewProvider('db4code.results', this.results,
             { webviewOptions: { retainContextWhenHidden: true } }));
@@ -1145,6 +1219,16 @@ class Extension {
                 }
             });
         }
+        reg('db4code.modifyTable', node => openDesigner(this, this.defOf(node), node.schema, node.name));
+        reg('db4code.newTable', node => openDesigner(this, this.defOf(node), node.schema, null));
+        reg('db4code.erDiagram', (node, nodes) => {
+            const list = this.nodesOf(node, nodes).filter(n => n.kind === 'table' || n.kind === 'view')
+                .filter(n => n.schema === node.schema);
+            const selected = node.kind === 'table' || node.kind === 'view' ? list.map(n => n.name) : null;
+            return openDiagram(this, this.defOf(node), node.schema, selected);
+        });
+        reg('db4code.truncateTable', (node, nodes) => this.destroy('truncate', node, nodes));
+        reg('db4code.dropObject', (node, nodes) => this.destroy('drop', node, nodes));
         reg('db4code.openTable', node => openTableEditor(this, this.defOf(node), node.schema, node.name, node.kind));
         reg('db4code.showOutput', () => this.output.show());
 

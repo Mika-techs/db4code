@@ -1,0 +1,64 @@
+body {
+    overflow: hidden;
+}
+
+#app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+}
+
+.bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+}
+
+button.small {
+    padding: 1px 10px;
+}
+
+.status {
+    flex: 1;
+    text-align: right;
+    white-space: nowrap;
+    color: var(--vscode-descriptionForeground, #999);
+}
+
+.banner {
+    padding: 4px 8px;
+    white-space: pre-wrap;
+}
+
+.banner.error {
+    color: var(--vscode-errorForeground, #f48771);
+    background: var(--vscode-inputValidation-errorBackground, rgba(90, 29, 29, 0.6));
+}
+
+.canvas {
+    flex: 1;
+    min-height: 0;
+}
+
+svg.erd {
+    display: block;
+    width: 100%;
+    height: 100%;
+    user-select: none;
+    cursor: grab;
+}
+
+svg.erd .node {
+    cursor: move;
+}
+
+svg.erd .edge .hit {
+    cursor: pointer;
+}
+
+svg.erd .dim {
+    opacity: 0.2;
+}

@@ -304,6 +304,32 @@
                 "command": "db4code.table.submit",
                 "title": "Submit",
                 "category": "DB4Code"
+            },
+            {
+                "command": "db4code.modifyTable",
+                "title": "Modify Table…",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.newTable",
+                "title": "New Table…",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.erDiagram",
+                "title": "ER Diagram",
+                "category": "DB4Code",
+                "icon": "$(type-hierarchy)"
+            },
+            {
+                "command": "db4code.truncateTable",
+                "title": "Truncate…",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.dropObject",
+                "title": "Drop…",
+                "category": "DB4Code"
             }
         ],
         "menus": {
@@ -459,6 +485,26 @@
                 {
                     "command": "db4code.table.submit",
                     "when": "false"
+                },
+                {
+                    "command": "db4code.modifyTable",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.newTable",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.erDiagram",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.truncateTable",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.dropObject",
+                    "when": "false"
                 }
             ],
             "view/title": [
@@ -563,6 +609,31 @@
                     "command": "db4code.deleteConnection",
                     "when": "view == db4code.explorer && viewItem =~ /^connection/",
                     "group": "5_edit@3"
+                },
+                {
+                    "command": "db4code.modifyTable",
+                    "when": "view == db4code.explorer && viewItem == table",
+                    "group": "6_ddl@1"
+                },
+                {
+                    "command": "db4code.newTable",
+                    "when": "view == db4code.explorer && (viewItem == schema || viewItem == folder-tables)",
+                    "group": "6_ddl@2"
+                },
+                {
+                    "command": "db4code.erDiagram",
+                    "when": "view == db4code.explorer && (viewItem == schema || viewItem == folder-tables || viewItem =~ /^(table|view)$/)",
+                    "group": "6_ddl@3"
+                },
+                {
+                    "command": "db4code.truncateTable",
+                    "when": "view == db4code.explorer && viewItem == table",
+                    "group": "9_danger@1"
+                },
+                {
+                    "command": "db4code.dropObject",
+                    "when": "view == db4code.explorer && viewItem =~ /^(schema|table|view|procedure|function|trigger|event)$/",
+                    "group": "9_danger@2"
                 }
             ],
             "editor/title": [

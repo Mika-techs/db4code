@@ -24,6 +24,11 @@
   with aliases, CTEs, derived tables and correlated subqueries (`SELECT t. FROM tarif t` offers the columns of
   `tarif`); hover on tables and columns; Go to Definition opens the DDL; Format Document / Selection with
   sql-formatter, statement by statement, leaving `DELIMITER` blocks and stored programs alone.
+- DDL (M5): **Modify Table…** / **New Table…** open a table designer (columns, indexes, foreign keys, options)
+  that previews the ALTER TABLE / CREATE TABLE statements before running them, never recreating the table.
+  **Truncate…** and **Drop…** in the explorer ask with a modal that names the objects. **ER Diagram** on a schema
+  or tables: ELK layout, draggable tables with saved positions, zoom and pan, column details, highlighted
+  neighbours, virtual relations for schemas without foreign keys, export as SVG or PNG.
 - `F5` runs the whole SQL file. "Run" / "Explain" lenses show in every SQL file; the first Run in a file without a
   connection asks for one. Clicking the connection in the status bar starts with the schemas of that connection.
 

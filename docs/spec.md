@@ -241,6 +241,9 @@ Each area lists what it must do and the **acceptance** check for "done".
 | `src/language.js` | completion, hover, definition and formatting providers |
 | `src/editing.js` | pending changes → parameterized DML, row identity |
 | `src/table-editor.js` | table editor tab (host side) |
+| `src/designer.js` | table designer tab (host side) |
+| `src/erd.js`, `src/erd-model.js` | ER diagram tab (host side) and what it shows (pure) |
+| `src/dialect/mysql-ddl.js` | table model, ALTER / CREATE TABLE generation, DROP / TRUNCATE (MySQL) |
 | `src/export/*.js` | CSV, JSON, SQL, Markdown writers (streaming) |
 | `src/history.js` | query history store |
 | `media/grid.js`, `media/grid.css` | virtual grid, shared by results, table editor and import preview |
@@ -452,3 +455,36 @@ Times are rough, assuming Claude writes the code and the user tests between mile
     server's flavor, tab size from the editor) on each statement separately. Text between statements, `DELIMITER`
     lines, stored program bodies and statements it cannot parse stay as they are; `:name` and `?` are kept.
     sql-formatter is pinned to 15.10.0: 15.10.1 had been out for one day when it was added.
+33. **Truncate / Drop (M5)** are in the explorer context menu for tables (Truncate) and for schemas, tables, views,
+    routines, triggers and events (Drop), also for a multi-selection. The modal names the object (or lists them),
+    says what is lost and that it cannot be undone, and mentions a production connection. Read-only connections
+    refuse. The statements run on a separate connection of the session, then the explorer reloads that schema.
+34. **Table designer** (Modify Table…, New Table…) is an editor tab with Columns, Indexes, Foreign Keys and Options.
+    The table is loaded fresh from `information_schema` (four queries for that table). Defaults are kept as SQL
+    text: MariaDB reports them as SQL, MySQL as bare values, which are quoted by type, and expression defaults go
+    in parentheses. Only changed items produce clauses: a renamed column `RENAME COLUMN`, a changed one `MODIFY` /
+    `CHANGE COLUMN` with its full definition (COLLATE only when it differs from the table's, ON UPDATE,
+    AUTO_INCREMENT, INVISIBLE, COMMENT); a renamed index `RENAME INDEX`, a changed index or foreign key is dropped
+    and added again. Foreign keys are dropped in a first statement and added in a last one, so the columns and
+    indexes between can change. Existing columns keep their position; new ones go `AFTER` the column before them.
+    Generated columns and indexes with expression parts can only be renamed or dropped here. Indexes and foreign
+    keys that still name a renamed column by its old name follow the rename (the server does the same). A table is
+    never dropped and created again.
+35. **Applying a design** shows the statements in a dialog (Execute, Copy SQL, Open in Console). They run one after
+    the other; DDL commits each, so after a failure the statements before it stay applied, which the message says.
+    The designer reloads the table afterwards. Production connections are named in the dialog; read-only ones
+    cannot apply.
+36. **ER diagram** (schema, Tables folder, or tables in the explorer): a schema shows all its tables, one table shows
+    itself and the tables it references or is referenced by, several tables show those. Relations are the declared
+    foreign keys inside the schema plus virtual relations. ELK (layered) places tables once; positions are then kept
+    per diagram (connection, schema and the set of tables) in `globalState`, tables can be dragged, new tables are
+    placed right of the others, and Re-layout starts over. Relations are drawn as curves between the boxes, from the
+    referencing column to the referenced one, rather than ELK's routes, so dragging needs no new layout. Columns: all
+    / keys only / none; hovering a table dims everything that is not related to it.
+37. **Virtual relations**: Add Relation… asks for the table, its column(s), the referenced table and as many
+    referenced columns; they are kept per connection in `globalState` and drawn dashed. A selected virtual relation
+    is removed with Remove Relation or Delete.
+38. **Export** writes the diagram as SVG (colors written into the elements, so it looks like the screen in the
+    current theme) or PNG (the SVG drawn on a canvas at 2×, at most 16 000 px a side). elkjs 0.12.2 is vendored as
+    `media/vendor/elk.bundled.js` with its EPL-2.0 license. Measured (2026-12-15): 150 tables lay out in about
+    0.2 s in VS Code.

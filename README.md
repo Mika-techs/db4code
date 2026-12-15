@@ -2,7 +2,7 @@
 
 A MySQL / MariaDB database tool window for VS Code, modeled on the Database tool window of JetBrains IDEs.
 
-**Status: in development (milestone M4).** Not published yet; install from a local `.vsix`.
+**Status: in development (milestone M5).** Not published yet; install from a local `.vsix`.
 
 ## What works
 
@@ -38,6 +38,11 @@ A MySQL / MariaDB database tool window for VS Code, modeled on the Database tool
 - **Writing SQL**: completion of keywords, functions, schemas, tables and columns, aware of aliases, CTEs and
   subqueries; hover on a table or column shows its definition; `F12` (Go to Definition) opens the DDL;
   `Shift+Alt+F` formats the file or the selection (keyword case: `db4code.keywordCase`).
+- **Table designer**: **Modify Table…** and **New Table…** edit columns, indexes, foreign keys and options; the
+  generated `ALTER TABLE` / `CREATE TABLE` is shown first and can be run, copied or opened in a console.
+- **ER diagram** of a schema or of selected tables, with drag, zoom, highlighted neighbours, **virtual relations**
+  (for schemas without declared foreign keys) and export to SVG or PNG.
+- **Truncate / Drop** from the explorer, each confirmed with a modal that names what is affected.
 - **Transactions** per console: `Tx: Auto` / `Tx: Manual` in the status bar, **Commit** (with the number of pending
   statements) and **Rollback**.
 - **Parameters**: `:name` and `?` in a statement ask for their values (as SQL: `42`, `'text'`, `NULL`).
@@ -67,5 +72,7 @@ node --test test/*.test.js        # unit tests
 node --test test/it/*.test.js     # Docker mysql:8.4 / mariadb:10.11, skipped without Docker
 npx @vscode/vsce package          # builds db4code-<version>.vsix
 ```
+
+The ER diagram uses [elkjs](https://github.com/kieler/elkjs) (EPL-2.0), included in `media/vendor/`.
 
 DB4Code is an independent project and not affiliated with JetBrains.
