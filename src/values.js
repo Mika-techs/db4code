@@ -16,10 +16,47 @@ function sniffMime(buf) {
 }
 
 /**
- * A value the webview can render: null, a string, or for bytes `{ bin: true, size, hex, mime }` with only the first
- * bytes as hex.
+ * Full byte values stay on the host, so the webview gets only a preview and asks for the bytes when the user opens
+ * or saves one. Oldest values go first when the total grows past the cap.
  */
-function toCell(v) {
+class BlobStore {
+    constructor(maxBytes = 64 * 1024 * 1024) {
+        this.maxBytes = maxBytes;
+        this.bytes = 0;
+        this.map = new Map(); // ref -> Buffer, in insertion order
+        this.next = 1;
+    }
+
+    /** @returns {string|null} ref, or null when the value alone is larger than the cap */
+    put(buf) {
+        if (buf.length > this.maxBytes) {
+            return null;
+        }
+        const ref = 'b' + this.next++;
+        this.map.set(ref, buf);
+        this.bytes += buf.length;
+        for (const [k, v] of this.map) {
+            if (this.bytes <= this.maxBytes) {
+                break;
+            }
+            this.map.delete(k);
+            this.bytes -= v.length;
+        }
+        return ref;
+    }
+
+    get(ref) {
+        return this.map.get(ref) || null;
+    }
+}
+
+/**
+ * A value the webview can render: null, a string, or for bytes `{ bin: true, size, hex, mime, ref }` with only the
+ * first bytes as hex; `ref` finds the full bytes in a BlobStore.
+ * @param {*} v
+ * @param {BlobStore} [blobs]
+ */
+function toCell(v, blobs) {
     if (v === null || v === undefined) {
         return null;
     }
@@ -27,7 +64,13 @@ function toCell(v) {
         return v;
     }
     if (Buffer.isBuffer(v)) {
-        return { bin: true, size: v.length, hex: v.subarray(0, PREVIEW_BYTES).toString('hex'), mime: sniffMime(v) };
+        const hex = v.subarray(0, PREVIEW_BYTES).toString('hex');
+        const cell = { bin: true, size: v.length, hex, mime: sniffMime(v) };
+        const ref = blobs ? blobs.put(v) : null;
+        if (ref) {
+            cell.ref = ref;
+        }
+        return cell;
     }
     if (typeof v === 'bigint') {
         return v.toString();
@@ -38,8 +81,8 @@ function toCell(v) {
     return String(v);
 }
 
-function toRow(row) {
-    return row.map(toCell);
+function toRow(row, blobs) {
+    return row.map(v => toCell(v, blobs));
 }
 
-module.exports = { toCell, toRow, sniffMime };
+module.exports = { toCell, toRow, sniffMime, BlobStore };

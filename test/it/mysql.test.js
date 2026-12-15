@@ -7,7 +7,7 @@ const { Session, testConnection } = require('../../src/session');
 const { MetadataCache } = require('../../src/metadata');
 const { split } = require('../../src/splitter');
 const { normalize } = require('../../src/connections');
-const { runStatements } = require('../../src/runner');
+const { runStatements, fetchPage } = require('../../src/runner');
 const { dockerAvailable, start, SERVERS, PASSWORD } = require('./docker');
 
 const hasDocker = dockerAvailable();
@@ -174,6 +174,55 @@ for (const server of SERVERS) {
             await session.run('schema', 'SELECT DATABASE()',
                 { schema: 'fx', onColumns() {}, onRows: r => { rows = r; } });
             assert.deepStrictEqual(rows, [['fx']]);
+        });
+
+        await t.test('manual transactions stay invisible to other consoles until commit', async () => {
+            const count = async key => {
+                let rows = [];
+                await session.run(key, 'SELECT COUNT(*) FROM fx.parent WHERE a >= 100',
+                    { onColumns() {}, onRows: r => { rows = r; } });
+                return rows[0][0];
+            };
+            const run = sql => runStatements({ session, key: 'tx', statements: split(sql, dialect.lex),
+                settings: { resultLimit: 0, confirmDmlWithoutWhere: false }, confirm: async () => true,
+                emit() {} });
+            await session.setManual('tx', true);
+            await run('INSERT INTO fx.parent VALUES (100, 1); INSERT INTO fx.parent VALUES (101, 1)');
+            assert.deepStrictEqual(session.txState('tx'), { manual: true, pending: 2, open: true });
+            assert.strictEqual(await count('other'), '0');
+            await session.rollback('tx');
+            assert.strictEqual(await count('tx'), '0');
+            await run('INSERT INTO fx.parent VALUES (102, 1)');
+            await session.commit('tx');
+            assert.strictEqual(await count('other'), '1');
+            // switching back to auto commits each statement again
+            await session.setManual('tx', false);
+            await run('DELETE FROM fx.parent WHERE a >= 100');
+            assert.strictEqual(await count('other'), '0');
+            assert.strictEqual(session.txState('tx').pending, 0);
+        });
+
+        await t.test('results page, sort by position and filter on the server', async () => {
+            const sql = 'SELECT seq AS n, seq % 3 AS m, seq AS n FROM (' +
+                'SELECT 1 AS seq UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5) s';
+            const page = async o => {
+                const events = [];
+                const r = await fetchPage({ session, key: 'page', resultId: 'r', sql, settings: { resultLimit: 2 },
+                    emit: e => events.push(e), ...o });
+                return { r, rows: events.filter(e => e.type === 'rows').flatMap(e => e.rows), events };
+            };
+            const p2 = await page({ offset: 2, orderBy: [{ index: 0, desc: false }] });
+            assert.deepStrictEqual(p2.rows.map(x => x[0]), ['3', '4']);
+            assert.deepStrictEqual(p2.r, { ok: true, rows: 4, truncated: true });
+            // duplicate column names (n, n) still sort, because the sort uses positions
+            const sorted = await page({ offset: 0, orderBy: [{ index: 1, desc: true }, { index: 0, desc: true }] });
+            assert.deepStrictEqual(sorted.rows, [['5', '2', '5'], ['2', '2', '2']]);
+            const filtered = await page({ offset: 0, where: 'm = 0' });
+            assert.ok(filtered.events.some(e => e.type === 'message' && /unique column names/.test(e.text)),
+                'a filter needs unique column names');
+            const ok = await page({ offset: 0, sql: 'SELECT seq FROM (SELECT 1 AS seq UNION ALL SELECT 6) s',
+                where: 'seq > 5' });
+            assert.deepStrictEqual(ok.rows, [['6']]);
         });
     });
 }

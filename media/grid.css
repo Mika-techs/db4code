@@ -104,3 +104,31 @@
 .grid-scroll:not(:focus) .grid-cell.cur {
     outline-color: transparent;
 }
+
+.grid-spacer {
+    flex: none;
+}
+
+.grid-head.sortable {
+    padding-right: 26px;
+}
+
+.grid-sort {
+    position: absolute;
+    top: 0;
+    right: 6px;
+    min-width: 14px;
+    text-align: center;
+    font-weight: normal;
+    cursor: pointer;
+    color: var(--vscode-descriptionForeground, #999);
+    opacity: 0;
+}
+
+.grid-head:hover .grid-sort, .grid-sort.on {
+    opacity: 1;
+}
+
+.grid-sort.on {
+    color: var(--vscode-textLink-foreground, #3794ff);
+}

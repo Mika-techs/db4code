@@ -26,6 +26,24 @@ function quoteString(s) {
     return "'" + String(s).replace(/\\/g, '\\\\').replace(/'/g, "''").replace(/\0/g, '\\0') + "'";
 }
 
+/**
+ * SQL literal for a result cell: NULL, X'…' for bytes, digits as they are for numeric columns, else a string.
+ * @param {string|null|{hex: string}} cell
+ * @param {boolean} numeric
+ */
+function sqlLiteral(cell, numeric) {
+    if (cell === null || cell === undefined) {
+        return 'NULL';
+    }
+    if (typeof cell === 'object') {
+        return "X'" + cell.hex + "'";
+    }
+    if (numeric && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(cell)) {
+        return cell;
+    }
+    return quoteString(cell);
+}
+
 function qualify(schema, name) {
     return schema ? quoteIdent(schema) + '.' + quoteIdent(name) : quoteIdent(name);
 }
@@ -333,6 +351,7 @@ function describeError(err) {
             line: m ? Number(m[1]) : null,
             cancelled,
             authFailed: err.errno === 1045,
+            duplicateColumn: err.errno === 1060,
             code: err.errno,
         };
     }
@@ -571,6 +590,47 @@ function isDmlWithoutWhere(tokens) {
     return true;
 }
 
+// statements that commit an open transaction before they run (MySQL "implicit commit")
+const IMPLICIT_COMMIT = new Set(['CREATE', 'ALTER', 'DROP', 'RENAME', 'TRUNCATE', 'LOCK', 'UNLOCK', 'GRANT', 'REVOKE',
+    'ANALYZE', 'OPTIMIZE', 'REPAIR', 'LOAD', 'FLUSH', 'INSTALL', 'UNINSTALL']);
+
+/**
+ * What a statement does to the transaction: 'begin' (START TRANSACTION, BEGIN), 'end' (COMMIT, ROLLBACK,
+ * SET autocommit = 1), 'implicit-commit' (DDL and others that commit first), or null.
+ */
+function transactionEffect(tokens) {
+    const sig = words(tokens).filter(t => t.text !== ';');
+    const w = sig.map(t => (t.type === 'word' ? t.upper : t.text));
+    if (!w.length) {
+        return null;
+    }
+    if (w[0] === 'START' && w[1] === 'TRANSACTION') {
+        return 'begin';
+    }
+    if (w[0] === 'BEGIN' && (w.length === 1 || (w.length === 2 && w[1] === 'WORK'))) {
+        return 'begin';
+    }
+    if ((w[0] === 'COMMIT' || w[0] === 'ROLLBACK') && !w.includes('TO')) {
+        return 'end';
+    }
+    if (w[0] === 'SET' && w.some(x => x === 'AUTOCOMMIT') && /^(1|ON|TRUE)$/.test(w[w.length - 1])) {
+        return 'end';
+    }
+    return IMPLICIT_COMMIT.has(w[0]) ? 'implicit-commit' : null;
+}
+
+function setAutocommit(on) {
+    return 'SET autocommit = ' + (on ? 1 : 0);
+}
+
+function commitStatement() {
+    return 'COMMIT';
+}
+
+function rollbackStatement() {
+    return 'ROLLBACK';
+}
+
 /** Schema name if the statement is `USE x`. */
 function parseUse(tokens) {
     const sig = words(tokens);
@@ -582,11 +642,14 @@ function parseUse(tokens) {
 }
 
 /**
- * `sql` with `LIMIT n` added when it is a plain SELECT without its own top-level LIMIT; null when no limit applies.
+ * Shape of a query: `null` unless it is a plain SELECT (or WITH … SELECT) that only reads; otherwise
+ * `{ hasLimit, orderAt, body }`, where `body` is the text up to its last real token (no trailing `;` or comment) and
+ * `orderAt` the offset of a top-level ORDER BY (or null).
  */
-function limitClause(sql, n) {
-    const tokens = tokenize(sql, lex);
-    const sig = words(tokens);
+const NOT_PLAIN_SELECT = new Set(['INTO', 'FOR', 'LOCK', 'PROCEDURE', 'UPDATE', 'DELETE', 'INSERT', 'REPLACE']);
+
+function selectShape(sql) {
+    const sig = words(tokenize(sql, lex));
     let i = 0;
     while (sig[i] && sig[i].text === '(') {
         i++;
@@ -597,6 +660,8 @@ function limitClause(sql, n) {
     }
     let depth = 0;
     let sawSelect = false;
+    let hasLimit = false;
+    let orderAt = null;
     for (let j = 0; j < sig.length; j++) {
         const t = sig[j];
         if (t.text === '(') {
@@ -606,22 +671,76 @@ function limitClause(sql, n) {
         } else if (t.type === 'word' && depth === 0) {
             if (t.upper === 'SELECT') {
                 sawSelect = true;
-            }
-            if (['LIMIT', 'INTO', 'FOR', 'LOCK', 'PROCEDURE', 'UPDATE', 'DELETE', 'INSERT', 'REPLACE']
-                .includes(t.upper)) {
+                orderAt = null; // ORDER BY of an earlier UNION part
+            } else if (t.upper === 'ORDER' && sig[j + 1] && sig[j + 1].upper === 'BY') {
+                orderAt = t.start;
+            } else if (t.upper === 'LIMIT') {
+                hasLimit = true;
+            } else if (NOT_PLAIN_SELECT.has(t.upper)) {
                 return null;
             }
         }
     }
-    if (!sawSelect && first.upper === 'WITH') {
+    if (!sawSelect) {
         return null;
     }
     let last = sig.length - 1;
     while (last >= 0 && sig[last].text === ';') {
         last--;
     }
-    // cut after the last real token, so a trailing line comment cannot swallow the LIMIT
-    return sql.slice(0, sig[last].end) + ' LIMIT ' + Number(n);
+    // cut after the last real token, so a trailing line comment cannot swallow what is appended
+    return { hasLimit, orderAt, body: sql.slice(0, sig[last].end) };
+}
+
+/** True for a SELECT that only reads and returns one result set, so it can be wrapped, sorted and paged. */
+function isPlainSelect(sql) {
+    return selectShape(sql) !== null;
+}
+
+function limitText(n, offset) {
+    return ' LIMIT ' + Math.floor(Number(n)) + (offset > 0 ? ' OFFSET ' + Math.floor(Number(offset)) : '');
+}
+
+/**
+ * `sql` with `LIMIT n [OFFSET k]` added when it is a plain SELECT without its own top-level LIMIT; null when no limit
+ * applies.
+ */
+function limitClause(sql, n, offset = 0) {
+    const shape = selectShape(sql);
+    return shape && !shape.hasLimit ? shape.body + limitText(n, offset) : null;
+}
+
+/**
+ * A page of a SELECT, sorted and filtered on the server, or null when `sql` is not a plain SELECT.
+ * Sorting uses column positions, so duplicate or computed column names need no quoting. A sort replaces the query's
+ * own top-level ORDER BY; only a filter, or a sort of a query with its own LIMIT, wraps the query as a derived table
+ * (which needs unique column names).
+ * @param {string} sql
+ * @param {{limit: number, offset?: number, where?: string, orderBy?: {index: number, desc: boolean}[]}} o
+ */
+function pageQuery(sql, o) {
+    const shape = selectShape(sql);
+    if (!shape) {
+        return null;
+    }
+    const where = (o.where || '').trim().replace(/;+\s*$/, '');
+    const orderBy = o.orderBy || [];
+    if (!where && !orderBy.length) {
+        return shape.hasLimit ? (o.offset > 0 ? null : shape.body) : shape.body + limitText(o.limit, o.offset);
+    }
+    const order = orderBy.length
+        ? '\nORDER BY ' + orderBy.map(s => (Math.floor(Number(s.index)) + 1) + (s.desc ? ' DESC' : '')).join(', ')
+        : '';
+    if (!where && !shape.hasLimit) {
+        const base = shape.orderAt === null ? shape.body : sql.slice(0, shape.orderAt).trimEnd();
+        return base + order + limitText(o.limit, o.offset);
+    }
+    let out = `SELECT * FROM (\n${shape.body}\n) AS q`;
+    if (where) {
+        out += `\nWHERE ${where}`;
+    }
+    // on its own line: the user's condition may end in a line comment
+    return out + order + '\n' + limitText(o.limit, o.offset).trim();
 }
 
 function explain(sql) {
@@ -668,6 +787,7 @@ module.exports = {
     lex,
     quoteIdent,
     quoteString,
+    sqlLiteral,
     qualify,
     unquoteIdent,
     typeMapping,
@@ -690,7 +810,13 @@ module.exports = {
     isDmlWithoutWhere,
     statementKind,
     parseUse,
+    transactionEffect,
+    setAutocommit,
+    commitStatement,
+    rollbackStatement,
     limitClause,
+    isPlainSelect,
+    pageQuery,
     explain,
     selectFrom,
     keywords,

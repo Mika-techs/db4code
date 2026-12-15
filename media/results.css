@@ -100,3 +100,129 @@ body {
     padding: 12px;
     color: var(--vscode-descriptionForeground, #999);
 }
+
+button.small {
+    padding: 1px 10px;
+}
+
+.tab {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.tab-btn {
+    padding: 0 2px;
+    border-radius: 3px;
+    color: var(--vscode-descriptionForeground, #999);
+    visibility: hidden;
+}
+
+.tab:hover .tab-btn, .tab.active .tab-btn, .tab.pinned .tab-btn.pin {
+    visibility: visible;
+}
+
+.tab-btn:hover {
+    color: var(--vscode-foreground, #ccc);
+    background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, 0.31));
+}
+
+.tab.pinned .tab-btn.pin {
+    color: var(--vscode-textLink-foreground, #3794ff);
+}
+
+.sqlline {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.sqltext {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.filter {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 1 40%;
+    min-width: 160px;
+}
+
+.where-label {
+    font-weight: 600;
+}
+
+.where {
+    flex: 1;
+    min-width: 0;
+    padding: 1px 6px;
+    font-family: var(--vscode-editor-font-family, monospace);
+}
+
+.where.on {
+    border-color: var(--vscode-inputOption-activeBorder, var(--vscode-focusBorder, #007fd4));
+}
+
+button.toggle.on {
+    color: var(--vscode-inputOption-activeForeground, var(--vscode-button-foreground, #fff));
+    background: var(--vscode-inputOption-activeBackground, var(--vscode-button-background, #0e639c));
+}
+
+.record {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    outline: none;
+    padding: 4px 8px;
+}
+
+.record-nav {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 0 6px;
+    color: var(--vscode-descriptionForeground, #999);
+}
+
+.record-table {
+    display: grid;
+    grid-template-columns: minmax(80px, max-content) 1fr;
+    column-gap: 12px;
+    font-family: var(--vscode-editor-font-family, monospace);
+    font-size: var(--vscode-editor-font-size, 13px);
+}
+
+.record-name {
+    padding: 2px 0;
+    font-weight: 600;
+    border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.15));
+}
+
+.record-value {
+    padding: 2px 0;
+    white-space: pre-wrap;
+    word-break: break-all;
+    user-select: text;
+    max-height: 12em;
+    overflow: auto;
+    border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.15));
+}
+
+.record-value.null {
+    color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground, #888));
+    font-style: italic;
+}
+
+.record-value.bin {
+    color: var(--vscode-descriptionForeground, #999);
+}
+
+.record-open {
+    float: right;
+    margin-left: 8px;
+    font-family: var(--vscode-font-family, sans-serif);
+}

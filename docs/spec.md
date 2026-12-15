@@ -91,7 +91,8 @@ Each area lists what it must do and the **acceptance** check for "done".
 - Transactions:
   - **Auto** (default) commits each statement. **Manual** opens a transaction, and the status bar shows Commit /
     Rollback and the number of pending statements.
-  - When a console with an open transaction is closed, it asks first.
+  - When a console with an open transaction is closed, it asks Commit / Rollback (right after the close, see
+    decision 18).
 - Auto-limit: a `SELECT` without its own `LIMIT` gets `LIMIT <n>` (setting, default 500). Fetching more is a button
   on the result.
 - Before `UPDATE` / `DELETE` without `WHERE`, it asks first with a modal.
@@ -119,7 +120,7 @@ Each area lists what it must do and the **acceptance** check for "done".
   - BLOB shown as a hex/size preview (image preview for PNG/JPEG/GIF)
 - Sorting and filtering: clicking a header sorts on the server (`ORDER BY`), Ctrl+click adds a second sort. A WHERE
   field above the grid adds to the query and re-runs it, as in IntelliJ.
-- Record view: one row shown vertically (`Ctrl+Q`-style toggle).
+- Record view: one row shown vertically (a toggle button, see decision 15).
 - A value editor for long text, JSON (formatted) and BLOB (load / save file).
 - Copy as TSV (default, so it pastes into Excel), CSV, JSON, Markdown table, SQL `INSERT`s, or SQL `IN (…)` list.
 - **Acceptance:** `SELECT` of 100 000 rows × 20 columns scrolls smoothly; `BIGINT UNSIGNED` max and
@@ -324,7 +325,7 @@ Times are rough, assuming Claude writes the code and the user tests between mile
 | # | Content | Done when |
 |---|---|---|
 | M1 | Connections (SSL, SecretStorage, test, Database Client import), explorer tree, console with splitter, read-only result grid, cancel, history | can query a MySQL dev server every day |
-| M2 | Virtual grid hardening, sort/WHERE filter, record view, value editor, copy formats, multiple result tabs, auto-limit, transactions | can replace Database Client for reading |
+| M2 | Virtual grid hardening, sort/WHERE filter, record view, value editor, copy formats, multiple result tabs, auto-limit, transactions, `:name` / `?` parameters | can replace Database Client for reading |
 | M3 | Table editor with pending changes + submit preview, safety features (read-only, production, DML without WHERE) | can edit data safely |
 | M4 | Completion with alias resolution, hover, Go to Definition, formatter | writing SQL is faster than in Database Client |
 | M5 | Show DDL, table designer, ER diagram with virtual relations, SVG/PNG export | – |
@@ -354,3 +355,36 @@ Times are rough, assuming Claude writes the code and the user tests between mile
     and only when the host is a name. `verify-full` sets `verifyIdentity: true` and refuses an IP address with a clear
     error before connecting; `verify-ca` sets `verifyIdentity: false`. Checked against Azure Flexible Server
     (2026-12-15): `required`, `verify-ca` and `verify-full` work with the default CA bundle.
+12. **Sort and filter on the server (M2):** sorting uses column positions (`ORDER BY 2 DESC`), so duplicate and
+    computed column names need no quoting. A sort alone replaces the query's own top-level `ORDER BY`. The WHERE
+    filter, and a sort of a query that has its own `LIMIT`, wrap the query as a derived table
+    (`SELECT * FROM (…) AS q WHERE … ORDER BY …`); MySQL refuses derived tables with duplicate column names, so the
+    error then says to add aliases. Only a plain SELECT (one result set, no `INTO` / `FOR UPDATE`) can be sorted,
+    filtered or paged. The sort arrow sits at the right of the header (as in DataGrip); clicking the header itself
+    still selects the column.
+13. **Fetch more** runs the statement again with `LIMIT n OFFSET k` on the console's connection and appends the rows.
+    Without an `ORDER BY` the server may return rows in a different order, as in IntelliJ.
+14. **Result tabs:** a new run replaces the tabs that are not pinned. Tabs can be pinned, closed (×, middle-click),
+    and keep how to load themselves again (console, statement, sort, filter) on the host.
+15. **Record view** is a button and a context-menu entry, not `Ctrl+Q`: VS Code forwards key presses from webviews to
+    its own key bindings, and `Ctrl+Q` quits VS Code on Linux and Windows. In the record view Up / Down move between
+    rows and Escape returns to the grid.
+16. **Opening values (M2, read-only):** double-click or `Shift+Enter` opens a cell. Text opens in a read-only editor
+    (`db4code-value:`), JSON indented by a formatter that never parses numbers. Bytes offer Open Image (written to
+    global storage and opened in VS Code's image preview), Save to File…, Open as Hex and Open as Text. Full byte
+    values stay on the host (up to 64 MB in total, oldest first out); the webview gets a 32-byte preview. Loading a
+    value from a file is editing and comes with M3.
+17. **Copy As** (context menu): TSV, TSV with header, CSV, JSON, Markdown, SQL `INSERT`s, SQL `IN` list. The host
+    formats; SQL literals and names come from the dialect. Numbers stay exact text, also in JSON.
+18. **Transactions** are per console. Manual mode runs `SET autocommit = 0` on that console's connection; the
+    status bar shows the mode, Commit (with the number of statements that changed data) and Rollback. In Auto mode
+    an explicit `START TRANSACTION` / `BEGIN` is tracked the same way. DDL and other implicit-commit statements reset
+    the count. VS Code cannot stop a tab from closing, so closing a console with an open transaction asks right
+    after (Commit / Rollback; no answer rolls back) and keeps the connection open until then. Disconnect asks too.
+19. **Parameters:** `:name` and `?` (numbered `?1`, `?2` … per statement) prompt for SQL text (`42`, `'text'`,
+    `NULL`) that replaces the placeholder, like IntelliJ. Values are remembered per console. `CREATE` statements are
+    never scanned (procedure labels look like `:name`).
+20. **Clipboard from the results grid:** copying uses the webview's native `copy` event (as copying in an editor
+    does): Ctrl+C fills it directly; "Copy As" formats on the host, hands the text to the webview and runs
+    `editor.action.clipboardCopyAction`, which fires that event. `vscode.env.clipboard.writeText` from the extension
+    host did not reach the system clipboard on Wayland (2026-12-15) and is only the fallback.

@@ -24,7 +24,8 @@ class Session extends EventEmitter {
         this.meta = null;
         this.metaPromise = null;
         this.control = null;
-        this.consoles = new Map(); // key -> { conn, schema, running }
+        this.consoles = new Map(); // key -> { conn, schema, running, pending, inTx }
+        this.manual = new Set(); // console keys in manual transaction mode
         this.password = undefined;
         this.serverVersion = '';
         this.flavor = '';
@@ -127,11 +128,19 @@ class Session extends EventEmitter {
         if (!c || c.conn.closed) {
             await this.connect();
             const conn = await this.open(schema || this.def.database);
-            c = { conn, schema: schema || this.def.database || '', running: false };
+            if (this.manual.has(key)) {
+                await conn.query(this.dialect.setAutocommit(false));
+            }
+            c = { conn, schema: schema || this.def.database || '', running: false, pending: 0, inTx: false };
             this.consoles.set(key, c);
-            conn.onClose = () => {
+            conn.onClose = err => {
                 if (this.consoles.get(key) === c) {
                     this.consoles.delete(key);
+                    if (c.pending > 0 && err) {
+                        // the server rolled the open transaction back
+                        this.emit('txLost', key, c.pending);
+                    }
+                    this.emit('tx', key);
                 }
             };
         }
@@ -167,6 +176,86 @@ class Session extends EventEmitter {
         return c;
     }
 
+    // ------------------------------------------------------------ transactions
+
+    /** `{ manual, pending, open }` of a console: open means a transaction may hold uncommitted changes. */
+    txState(key) {
+        const c = this.consoles.get(key);
+        const manual = this.manual.has(key);
+        const pending = c ? c.pending : 0;
+        return { manual, pending, open: Boolean(c && (manual || c.inTx) && pending > 0) };
+    }
+
+    /** Statements with uncommitted changes, over all consoles of this connection. */
+    pendingTotal() {
+        let n = 0;
+        for (const c of this.consoles.values()) {
+            n += c.pending;
+        }
+        return n;
+    }
+
+    /**
+     * Switches a console between auto-commit and manual transactions. Turning auto-commit back on commits what is
+     * pending (that is what the server does), so callers ask first.
+     */
+    async setManual(key, manual) {
+        if (manual) {
+            this.manual.add(key);
+        } else {
+            this.manual.delete(key);
+        }
+        const c = this.consoles.get(key);
+        if (c && !c.conn.closed) {
+            await c.conn.query(this.dialect.setAutocommit(!manual));
+            if (!manual) {
+                c.pending = 0;
+                c.inTx = false;
+            }
+        }
+        this.emit('tx', key);
+    }
+
+    /** Counts a statement that ran in a console, so the status bar can show what is not committed yet. */
+    noteStatement(key, effect, readOnly) {
+        const c = this.consoles.get(key);
+        if (!c) {
+            return;
+        }
+        if (effect === 'begin') {
+            c.inTx = true;
+            c.pending = 0; // START TRANSACTION commits what was open before
+        } else if (effect === 'end' || effect === 'implicit-commit') {
+            c.inTx = false;
+            c.pending = 0;
+        } else if (!readOnly && (this.manual.has(key) || c.inTx)) {
+            c.pending++;
+        }
+        this.emit('tx', key);
+    }
+
+    async commit(key) {
+        await this.endTransaction(key, this.dialect.commitStatement());
+    }
+
+    async rollback(key) {
+        await this.endTransaction(key, this.dialect.rollbackStatement());
+    }
+
+    async endTransaction(key, sql) {
+        const c = this.consoles.get(key);
+        if (!c || c.conn.closed) {
+            return;
+        }
+        if (c.running) {
+            throw new Error('A statement is still running in this console. Stop it first.');
+        }
+        await c.conn.query(sql);
+        c.pending = 0;
+        c.inTx = false;
+        this.emit('tx', key);
+    }
+
     /** Remembers a `USE` the user ran, so the next run does not switch back. */
     noteSchema(key, schema) {
         const c = this.consoles.get(key);
@@ -189,9 +278,11 @@ class Session extends EventEmitter {
 
     async closeConsole(key) {
         const c = this.consoles.get(key);
+        this.manual.delete(key);
         if (c) {
             this.consoles.delete(key);
             await c.conn.close().catch(() => c.conn.destroy());
+            this.emit('tx', key);
         }
     }
 

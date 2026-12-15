@@ -15,13 +15,23 @@ A MySQL / MariaDB database tool window for VS Code, modeled on the Database tool
 - **Database Explorer**: connection → schema → Tables / Views / Routines / Triggers / Events → Columns / Indexes /
   Foreign keys / Triggers, loaded lazily with one query per level and schema. New Console, Generate SELECT, Show DDL,
   Copy Name, Refresh, Connect / Disconnect / Reconnect.
-- **SQL consoles**: any `.sql` file can be bound to a connection and schema (status bar). `Ctrl+Enter` runs the
-  statement at the cursor or the selection, `Ctrl+Shift+Enter` the whole script, `Alt+Enter` runs `EXPLAIN`.
-  CodeLens "Run" / "Explain" above each statement. `DELIMITER` and `BEGIN … END` bodies are handled.
-  SELECTs without `LIMIT` get `LIMIT 500` (setting `db4code.resultLimit`). Stop cancels with `KILL QUERY`.
+- **SQL consoles**: any `.sql` file can be bound to a connection and schema. Click the connection in the status bar
+  to change the schema (or pick another connection). `Ctrl+Enter` runs the statement at the cursor or the selection,
+  `Ctrl+Shift+Enter` or `F5` the whole script, `Alt+Enter` runs `EXPLAIN`. CodeLens "Run" / "Explain" above each
+  statement; in a file without a connection the first Run asks for one. `DELIMITER` and `BEGIN … END` bodies are
+  handled. SELECTs without `LIMIT` get `LIMIT 500` (setting `db4code.resultLimit`). Stop cancels with `KILL QUERY`.
 - **Results** panel: one tab per result set plus an Output tab with messages and errors (click the line to jump).
-  Virtual grid, resizable columns, cell / row / column selection, `Ctrl+C` copies TSV that pastes into spreadsheets.
-  `BIGINT`, `DECIMAL` and dates are shown exactly as the server sends them; `NULL` is shown apart from `'NULL'`.
+  A new run replaces the tabs that are not pinned. Virtual grid, resizable columns, cell / row / column selection,
+  `Ctrl+C` copies TSV that pastes into spreadsheets. `BIGINT`, `DECIMAL` and dates are shown exactly as the server
+  sends them; `NULL` is shown apart from `'NULL'`.
+  - **Fetch more** loads the next rows. The arrow at the right of a column header sorts on the server (`Ctrl+click`
+    adds a column); the **WHERE** field filters on the server.
+  - **Record** shows one row vertically. Double-click or `Shift+Enter` opens a value: text, indented JSON, images,
+    hex, or save to a file.
+  - Right-click: **Copy As** TSV, CSV, JSON, Markdown, SQL `INSERT`s or SQL `IN` list.
+- **Transactions** per console: `Tx: Auto` / `Tx: Manual` in the status bar, **Commit** (with the number of pending
+  statements) and **Rollback**.
+- **Parameters**: `:name` and `?` in a statement ask for their values (as SQL: `42`, `'text'`, `NULL`).
 - **Safety**: read-only connections refuse writes in the client and run `SET SESSION TRANSACTION READ ONLY`;
   `UPDATE` / `DELETE` without `WHERE` and writes on production connections ask first.
 - **Query history** per connection (`DB4Code: Show Query History…`), searchable, open again or run again.

@@ -92,3 +92,43 @@ test('USE updates the console schema; affected rows are reported', async () => {
     assert.strictEqual(s.noted, 'other');
     assert.match(events.at(-1).text, /^3 rows affected/);
 });
+
+test('fetchPage appends the next page and reports whether more exist', async () => {
+    const { fetchPage } = require('../src/runner');
+    const s = fakeSession({}, async (sql, h) => {
+        h.onColumns([{ name: 'a' }]);
+        h.onRows([['3'], ['4'], ['5']]);
+    });
+    const events = [];
+    const r = await fetchPage({ session: s, key: 'k', resultId: 'r1', sql: 'SELECT a FROM t;', offset: 2, settings,
+        emit: e => events.push(e) });
+    assert.deepStrictEqual(s.sent, ['SELECT a FROM t LIMIT 3 OFFSET 2']);
+    assert.deepStrictEqual(events.map(e => e.type), ['rows', 'result-end']);
+    assert.deepStrictEqual(events[0].rows, [['3'], ['4']]);
+    assert.deepStrictEqual(r, { ok: true, rows: 4, truncated: true });
+});
+
+test('fetchPage with a sort replaces the result', async () => {
+    const { fetchPage } = require('../src/runner');
+    const s = fakeSession({}, async (sql, h) => {
+        h.onColumns([{ name: 'a' }]);
+        h.onRows([['9']]);
+    });
+    const events = [];
+    const r = await fetchPage({ session: s, key: 'k', resultId: 'r1', sql: 'SELECT a FROM t', offset: 0, settings,
+        orderBy: [{ index: 0, desc: true }], emit: e => events.push(e) });
+    assert.strictEqual(s.sent[0], 'SELECT a FROM t\nORDER BY 1 DESC LIMIT 3');
+    assert.deepStrictEqual(events.map(e => e.type), ['result-reset', 'rows', 'result-end']);
+    assert.deepStrictEqual(r, { ok: true, rows: 1, truncated: false });
+});
+
+test('fetchPage refuses statements that are not a plain SELECT', async () => {
+    const { fetchPage } = require('../src/runner');
+    const s = fakeSession({}, async () => {});
+    const events = [];
+    const r = await fetchPage({ session: s, key: 'k', resultId: 'r1', sql: 'SHOW TABLES', offset: 0, settings,
+        orderBy: [{ index: 0, desc: false }], emit: e => events.push(e) });
+    assert.strictEqual(r.ok, false);
+    assert.deepStrictEqual(s.sent, []);
+    assert.strictEqual(events[0].level, 'error');
+});

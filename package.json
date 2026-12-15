@@ -186,6 +186,73 @@
                 "command": "db4code.showOutput",
                 "title": "Show Log",
                 "category": "DB4Code"
+            },
+            {
+                "command": "db4code.results.copy",
+                "title": "Copy",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.results.copyAs.tsv",
+                "title": "TSV",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.results.copyAs.tsv-header",
+                "title": "TSV with Header",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.results.copyAs.csv",
+                "title": "CSV",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.results.copyAs.json",
+                "title": "JSON",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.results.copyAs.markdown",
+                "title": "Markdown Table",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.results.copyAs.sql-insert",
+                "title": "SQL INSERT Statements",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.results.copyAs.sql-in",
+                "title": "SQL IN List",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.results.openValue",
+                "title": "Open Value",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.results.recordView",
+                "title": "Toggle Record View",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.toggleTransactionMode",
+                "title": "Switch Transaction Mode (Auto / Manual)",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.commit",
+                "title": "Commit",
+                "category": "DB4Code",
+                "icon": "$(check)"
+            },
+            {
+                "command": "db4code.rollback",
+                "title": "Rollback",
+                "category": "DB4Code",
+                "icon": "$(discard)"
             }
         ],
         "menus": {
@@ -249,6 +316,58 @@
                 {
                     "command": "db4code.selectConnection",
                     "when": "editorLangId == sql"
+                },
+                {
+                    "command": "db4code.results.copy",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.results.copyAs.tsv",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.results.copyAs.tsv-header",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.results.copyAs.csv",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.results.copyAs.json",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.results.copyAs.markdown",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.results.copyAs.sql-insert",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.results.copyAs.sql-in",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.results.openValue",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.results.recordView",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.toggleTransactionMode",
+                    "when": "editorLangId == sql && db4code.bound"
+                },
+                {
+                    "command": "db4code.commit",
+                    "when": "editorLangId == sql && db4code.bound"
+                },
+                {
+                    "command": "db4code.rollback",
+                    "when": "editorLangId == sql && db4code.bound"
                 }
             ],
             "view/title": [
@@ -378,6 +497,58 @@
                     "when": "editorLangId == sql",
                     "group": "db4code@4"
                 }
+            ],
+            "webview/context": [
+                {
+                    "command": "db4code.results.copy",
+                    "when": "webviewId == 'db4code.results' && webviewSection == 'grid'",
+                    "group": "1_copy@1"
+                },
+                {
+                    "submenu": "db4code.results.copyAs",
+                    "when": "webviewId == 'db4code.results' && webviewSection == 'grid'",
+                    "group": "1_copy@2"
+                },
+                {
+                    "command": "db4code.results.openValue",
+                    "when": "webviewId == 'db4code.results' && webviewSection == 'grid'",
+                    "group": "2_view@1"
+                },
+                {
+                    "command": "db4code.results.recordView",
+                    "when": "webviewId == 'db4code.results' && webviewSection == 'grid'",
+                    "group": "2_view@2"
+                }
+            ],
+            "db4code.results.copyAs": [
+                {
+                    "command": "db4code.results.copyAs.tsv",
+                    "group": "1_text@0"
+                },
+                {
+                    "command": "db4code.results.copyAs.tsv-header",
+                    "group": "1_text@1"
+                },
+                {
+                    "command": "db4code.results.copyAs.csv",
+                    "group": "1_text@2"
+                },
+                {
+                    "command": "db4code.results.copyAs.json",
+                    "group": "1_text@3"
+                },
+                {
+                    "command": "db4code.results.copyAs.markdown",
+                    "group": "1_text@4"
+                },
+                {
+                    "command": "db4code.results.copyAs.sql-insert",
+                    "group": "2_sql@5"
+                },
+                {
+                    "command": "db4code.results.copyAs.sql-in",
+                    "group": "2_sql@6"
+                }
             ]
         },
         "keybindings": [
@@ -391,6 +562,11 @@
                 "command": "db4code.runScript",
                 "key": "ctrl+shift+enter",
                 "mac": "cmd+shift+enter",
+                "when": "editorTextFocus && editorLangId == sql"
+            },
+            {
+                "command": "db4code.runScript",
+                "key": "f5",
                 "when": "editorTextFocus && editorLangId == sql"
             },
             {
@@ -514,6 +690,12 @@
                     "light": "charts.purple",
                     "highContrast": "charts.purple"
                 }
+            }
+        ],
+        "submenus": [
+            {
+                "id": "db4code.results.copyAs",
+                "label": "Copy As"
             }
         ]
     },

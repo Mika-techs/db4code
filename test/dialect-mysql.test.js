@@ -107,3 +107,40 @@ test('closing on purpose is not reported as a lost connection, even if the drive
     raw2.emit('error', new Error('reset'));
     assert.strictEqual(reported.length, 1, 'an unexpected error still counts as lost');
 });
+
+test('pageQuery limits, offsets, sorts by position and filters by wrapping', () => {
+    assert.strictEqual(d.pageQuery('SELECT * FROM t;', { limit: 501, offset: 500 }),
+        'SELECT * FROM t LIMIT 501 OFFSET 500');
+    assert.strictEqual(d.pageQuery('SELECT * FROM t LIMIT 10', { limit: 501 }), 'SELECT * FROM t LIMIT 10');
+    assert.strictEqual(d.pageQuery('SELECT * FROM t LIMIT 10', { limit: 501, offset: 500 }), null);
+    assert.strictEqual(d.pageQuery('SHOW TABLES', { limit: 5 }), null);
+    assert.strictEqual(d.pageQuery('SELECT a, b FROM t -- x', {
+        limit: 11, where: "a > 1 -- c", orderBy: [{ index: 1, desc: true }, { index: 0, desc: false }],
+    }), 'SELECT * FROM (\nSELECT a, b FROM t\n) AS q\nWHERE a > 1 -- c\nORDER BY 2 DESC, 1\nLIMIT 11');
+    assert.strictEqual(d.pageQuery('SELECT * FROM t LIMIT 3', { limit: 11, where: 'x;' }),
+        'SELECT * FROM (\nSELECT * FROM t LIMIT 3\n) AS q\nWHERE x\nLIMIT 11');
+    // a sort alone replaces the top-level ORDER BY and keeps window and subquery ORDER BYs
+    assert.strictEqual(d.pageQuery('SELECT a, ROW_NUMBER() OVER (ORDER BY b) FROM t ORDER BY a, b', {
+        limit: 11, orderBy: [{ index: 1, desc: true }],
+    }), 'SELECT a, ROW_NUMBER() OVER (ORDER BY b) FROM t\nORDER BY 2 DESC LIMIT 11');
+    assert.strictEqual(d.pageQuery('SELECT a FROM t ORDER BY a UNION SELECT b FROM u', {
+        limit: 5, orderBy: [{ index: 0, desc: false }],
+    }), 'SELECT a FROM t ORDER BY a UNION SELECT b FROM u\nORDER BY 1 LIMIT 5');
+    assert.strictEqual(d.pageQuery('SELECT a FROM t LIMIT 3', { limit: 5, orderBy: [{ index: 0, desc: false }] }),
+        'SELECT * FROM (\nSELECT a FROM t LIMIT 3\n) AS q\nORDER BY 1\nLIMIT 5');
+});
+
+test('transactionEffect knows begin, end and implicit commits', () => {
+    const fx = sql => d.transactionEffect(tokenize(sql, d.lex));
+    assert.strictEqual(fx('START TRANSACTION READ ONLY'), 'begin');
+    assert.strictEqual(fx('begin;'), 'begin');
+    assert.strictEqual(fx('BEGIN WORK'), 'begin');
+    assert.strictEqual(fx('COMMIT'), 'end');
+    assert.strictEqual(fx('rollback work'), 'end');
+    assert.strictEqual(fx('ROLLBACK TO SAVEPOINT s1'), null);
+    assert.strictEqual(fx('SET autocommit = 1'), 'end');
+    assert.strictEqual(fx('SET autocommit = 0'), null);
+    assert.strictEqual(fx('CREATE TABLE t (a INT)'), 'implicit-commit');
+    assert.strictEqual(fx('TRUNCATE t'), 'implicit-commit');
+    assert.strictEqual(fx('UPDATE t SET a = 1 WHERE b = 2'), null);
+});

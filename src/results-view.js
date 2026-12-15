@@ -1,23 +1,22 @@
 'use strict';
-// Results panel (webview view in the bottom panel). The host keeps the events of the current run and the recent
-// output messages, so the view can be rebuilt when it is opened later or reloaded.
+// Results panel (webview view in the bottom panel). The host keeps every open result (its events, whether it is
+// pinned, and how to load it again) and the recent output messages, so the view can be rebuilt when it is opened
+// later or reloaded.
 
 const vscode = require('vscode');
 const { webviewHtml } = require('./webview-html');
-
-const MAX_MESSAGES = 1000;
+const { ResultStore } = require('./result-store');
 
 class ResultsView {
     /**
      * @param {vscode.Uri} extensionUri
-     * @param {(msg: object) => void} onMessage  messages from the webview (cancel, reveal, copy)
+     * @param {(msg: object) => void} onMessage  messages from the webview (cancel, reveal, copy, fetch, …)
      */
     constructor(extensionUri, onMessage) {
         this.extensionUri = extensionUri;
         this.onMessage = onMessage;
         this.view = null;
-        this.runEvents = [];
-        this.messages = [];
+        this.store = new ResultStore();
         this.settings = {};
     }
 
@@ -30,11 +29,15 @@ class ResultsView {
             title: 'Results',
             styles: ['common.css', 'grid.css', 'results.css'],
             scripts: ['grid.js', 'results.js'],
-            body: '<div id="app"></div>',
+            body: '<div id="app" data-vscode-context=\'{"preventDefaultContextMenuItems": true}\'></div>',
         });
         view.webview.onDidReceiveMessage(msg => {
             if (msg.type === 'ready') {
                 this.replay();
+            } else if (msg.type === 'pin') {
+                this.store.pin(msg.resultId, msg.pinned);
+            } else if (msg.type === 'close') {
+                this.store.close(msg.resultId);
             } else {
                 this.onMessage(msg);
             }
@@ -46,7 +49,7 @@ class ResultsView {
 
     replay() {
         this.postRaw({ type: 'settings', settings: this.settings });
-        this.postRaw({ type: 'replay', messages: this.messages, events: this.runEvents });
+        this.postRaw({ type: 'replay', ...this.store.snapshot() });
     }
 
     setSettings(settings) {
@@ -60,20 +63,15 @@ class ResultsView {
         }
     }
 
-    /** Events of the run: start, result-start, rows, result-end, message, end. */
+    /** Events of a run or a fetch: run-start, result-start, result-reset, rows, result-end, message, run-end, … */
     post(event) {
-        if (event.type === 'run-start') {
-            this.runEvents = [];
-        }
-        if (event.type === 'message') {
-            this.messages.push(event);
-            if (this.messages.length > MAX_MESSAGES) {
-                this.messages.splice(0, this.messages.length - MAX_MESSAGES);
-            }
-        } else {
-            this.runEvents.push(event);
-        }
+        this.store.add(event);
         this.postRaw(event);
+    }
+
+    /** Sends a request to the webview (copy as, record view, …). */
+    request(msg) {
+        this.postRaw(msg);
     }
 
     /** Shows the panel without taking focus from the editor. */

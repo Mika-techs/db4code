@@ -12,15 +12,22 @@ const { MetadataCache } = require('./metadata');
 const { History } = require('./history');
 const { split, statementAt } = require('./splitter');
 const { tokenize } = require('./tokenizer');
-const { runStatements, firstLine } = require('./runner');
+const { runStatements, fetchPage, firstLine } = require('./runner');
 const { ExplorerProvider } = require('./explorer');
 const { ResultsView } = require('./results-view');
 const { openConnectionPanel } = require('./connection-panel');
+const { BlobStore } = require('./values');
+const { describeValue, hexDump } = require('./value-content');
+const { FORMATS, formatCopy } = require('./copy-formats');
+const { findParams, paramNames, substitute } = require('./params');
 
 const BINDINGS_KEY = 'db4code.bindings';
+const PARAMS_KEY = 'db4code.paramValues';
 const DDL_SCHEME = 'db4code-ddl';
+const VALUE_SCHEME = 'db4code-value';
 const DDL_KINDS = new Set(['create', 'alter', 'drop', 'rename', 'truncate']);
 const MAX_LENSES = 300;
+const OTHER_CONNECTION = Symbol('other connection');
 
 let ext = null;
 
@@ -77,9 +84,18 @@ class Extension {
             connections: () => this.store.list(),
             live: id => this.live(id),
         });
-        this.results = new ResultsView(context.extensionUri, msg => this.onResultsMessage(msg));
+        this.results = new ResultsView(context.extensionUri, msg => this.onResultsMessage(msg).catch(err => {
+            if (!(err && err.userCancelled)) {
+                vscode.window.showErrorMessage(String(err && err.message || err));
+            }
+        }));
         this.results.settings = { nullDisplay: config().nullDisplay };
         this.refreshTimer = null;
+        this.blobs = new BlobStore();
+        this.valueDocs = new Map(); // value document URI -> text
+        this.valueCount = 0;
+        this.copyRequests = 0;
+        this.copyWaiters = new Map(); // 'ready:<id>' / 'copied' -> resolve
     }
 
     log(line) {
@@ -106,6 +122,11 @@ class Extension {
             session.on('status', () => {
                 this.scheduleTreeRefresh();
                 this.updateStatusBar();
+            });
+            session.on('tx', () => this.updateStatusBar());
+            session.on('txLost', (key, n) => {
+                vscode.window.showWarningMessage(`The connection of "${path.basename(vscode.Uri.parse(key).path)}" ` +
+                    `was lost. The server rolled back ${n} uncommitted statement${n === 1 ? '' : 's'}.`);
             });
             l = { def, session, meta: new MetadataCache(dialect, () => session.metaDb()) };
             this.lives.set(id, l);
@@ -192,12 +213,27 @@ class Extension {
         this.updateStatusBar();
     }
 
+    /**
+     * Lets the user choose connection and schema for a file. A bound file starts with the schemas of its connection
+     * (changing the schema is the common case); "Other connection…" picks a different one.
+     */
     async chooseBinding(uri) {
-        const def = await this.pickConnection('Connection for this file');
-        if (!def) {
-            return null;
+        const current = this.binding(uri);
+        let def = current ? this.store.get(current.connectionId) : null;
+        let schema;
+        if (def) {
+            schema = await this.pickSchema(def, { otherConnection: true, current: current.schema });
+            if (schema === OTHER_CONNECTION) {
+                def = null;
+            }
         }
-        const schema = await this.pickSchema(def);
+        if (!def) {
+            def = await this.pickConnection('Connection for this file');
+            if (!def) {
+                return null;
+            }
+            schema = await this.pickSchema(def);
+        }
         if (schema === undefined) {
             return null;
         }
@@ -206,8 +242,11 @@ class Extension {
         return b;
     }
 
-    /** Schema chosen by the user; '' for the connection's default, undefined when cancelled. */
-    async pickSchema(def) {
+    /**
+     * Schema chosen by the user; '' for the connection's default, undefined when cancelled, OTHER_CONNECTION when
+     * `opts.otherConnection` offered that and it was chosen.
+     */
+    async pickSchema(def, opts = {}) {
         const { meta, session } = this.live(def.id);
         // connect first: a password prompt would replace (and cancel) an open quick pick
         try {
@@ -224,11 +263,22 @@ class Extension {
         const items = vscode.window.createQuickPick();
         items.placeholder = `Schema on "${def.name}"`;
         items.busy = true;
-        items.items = [{ label: def.database || '(none)', description: 'default', schema: def.database || '' }];
+        const top = opts.otherConnection
+            ? [{ label: '$(plug) Other connection…', schema: OTHER_CONNECTION },
+                { label: '', kind: vscode.QuickPickItemKind.Separator }]
+            : [];
+        const describe = name => [name === def.database ? 'default' : '', name === opts.current ? 'current' : '']
+            .filter(Boolean).join(', ');
+        items.items = [...top, { label: def.database || '(none)', description: 'default', schema: def.database || '' }];
         items.show();
         meta.schemas().then(list => {
-            items.items = list.filter(s => schemaVisible(def.schemaFilter, s.name))
-                .map(s => ({ label: s.name, description: s.name === def.database ? 'default' : '', schema: s.name }));
+            const schemas = list.filter(s => schemaVisible(def.schemaFilter, s.name))
+                .map(s => ({ label: s.name, description: describe(s.name), schema: s.name }));
+            items.items = [...top, ...schemas];
+            const cur = schemas.find(s => s.schema === opts.current);
+            if (cur) {
+                items.activeItems = [cur];
+            }
             items.busy = false;
         }, err => {
             items.busy = false;
@@ -314,6 +364,10 @@ class Extension {
             vscode.window.setStatusBarMessage('No statement at the cursor.', 3000);
             return;
         }
+        statements = await this.fillParams(key, statements, lex);
+        if (!statements) {
+            return;
+        }
 
         this.lastRunUri = doc.uri;
         this.setRunning(key, true);
@@ -329,16 +383,25 @@ class Extension {
                 statements,
                 explain: mode === 'explain',
                 settings,
+                blobs: this.blobs,
                 confirm: async (message, action) =>
                     (await vscode.window.showWarningMessage(message, { modal: true }, action)) === action,
                 emit: e => {
                     if (e.type === 'message') {
                         e.time = new Date().toLocaleTimeString();
+                        e.uri = key;
                         if (e.sql && DDL_KINDS.has(l.session.dialect.statementKind(tokenize(e.sql, lex)))) {
                             ddl = true;
                         }
                     }
                     this.results.post(e);
+                    if (e.type === 'result-start') {
+                        // how to load this result again: same console, same statement
+                        this.results.store.get(e.resultId).spec = {
+                            uri: key, connectionId: b.connectionId, schema: b.schema || undefined, sql: e.sql,
+                            orderBy: [], where: '',
+                        };
+                    }
                 },
                 record: e => {
                     if (settings.historyMax > 0) {
@@ -364,6 +427,37 @@ class Extension {
                 this.explorer.refresh();
             }
         }
+    }
+
+    /**
+     * Asks for the values of `:name` / `?` placeholders and returns the statements with the values put in, or null
+     * when the user cancels. Values are remembered per console.
+     */
+    async fillParams(key, statements, lex) {
+        const found = statements.map(s => findParams(s.text, lex));
+        const names = paramNames(found);
+        if (!names.length) {
+            return statements;
+        }
+        const all = this.context.globalState.get(PARAMS_KEY) || {};
+        const last = all[key] || {};
+        const values = {};
+        for (let i = 0; i < names.length; i++) {
+            const name = names[i];
+            const v = await vscode.window.showInputBox({
+                title: `Parameter ${name}${names.length > 1 ? ` (${i + 1} of ${names.length})` : ''}`,
+                prompt: 'Value as SQL, for example 42, \'text\', NULL or NOW()',
+                value: last[name] ?? '',
+                ignoreFocusOut: true,
+                validateInput: s => (s.trim() ? null : 'Enter a value (NULL for none).'),
+            });
+            if (v === undefined) {
+                return null;
+            }
+            values[name] = v.trim();
+        }
+        await this.context.globalState.update(PARAMS_KEY, { ...all, [key]: { ...last, ...values } });
+        return statements.map((s, i) => (found[i].length ? { ...s, text: substitute(s.text, found[i], values) } : s));
     }
 
     setRunning(key, on) {
@@ -393,18 +487,202 @@ class Extension {
         }
     }
 
+    /**
+     * Loads a result again on its console's connection: the next page (`append`), or the first page with a new sort
+     * or filter.
+     */
+    async refetch(resultId, append, orderBy, where) {
+        const r = this.results.store.get(resultId);
+        if (!r || !r.spec) {
+            return;
+        }
+        const spec = r.spec;
+        if (this.running.has(spec.uri)) {
+            vscode.window.showWarningMessage('A statement is still running in this console. Stop it first.');
+            return;
+        }
+        if (!this.store.get(spec.connectionId)) {
+            vscode.window.showWarningMessage('The connection of this result no longer exists.');
+            return;
+        }
+        const l = this.live(spec.connectionId);
+        const settings = config();
+        if (!append) {
+            spec.orderBy = orderBy || [];
+            spec.where = where || '';
+        }
+        this.lastRunUri = vscode.Uri.parse(spec.uri);
+        this.setRunning(spec.uri, true);
+        this.results.post({ type: 'fetch-start', resultId });
+        try {
+            await fetchPage({
+                session: l.session,
+                key: spec.uri,
+                schema: spec.schema,
+                resultId,
+                sql: spec.sql,
+                offset: append ? r.rowCount || 0 : 0,
+                orderBy: spec.orderBy,
+                where: spec.where,
+                settings,
+                blobs: this.blobs,
+                emit: e => {
+                    if (e.type === 'message') {
+                        e.time = new Date().toLocaleTimeString();
+                    }
+                    this.results.post(e);
+                },
+                logSql: (sql, ms) => {
+                    if (settings.log !== 'off') {
+                        this.log(`${l.def.name} (${ms} ms): ${settings.log === 'all' ? sql : firstLine(sql)}`);
+                    }
+                },
+            });
+        } finally {
+            this.setRunning(spec.uri, false);
+            this.results.post({ type: 'run-end' });
+        }
+    }
+
+    /** Formats cells the webview selected and puts them on the clipboard. */
+    async copyAs(msg) {
+        const r = msg.resultId ? this.results.store.get(msg.resultId) : null;
+        const def = r && r.spec ? this.store.get(r.spec.connectionId) : null;
+        const dialect = getDialect(def ? def.dialect : undefined);
+        // bytes: the webview only has a preview, the host has the full value (while it is in memory)
+        const rows = msg.rows.map(row => row.map(c => {
+            if (c && typeof c === 'object' && c.ref) {
+                const buf = this.blobs.get(c.ref);
+                return buf ? { ...c, hex: buf.toString('hex') } : c;
+            }
+            return c;
+        }));
+        const text = formatCopy(msg.format, msg.columns, rows, dialect);
+        await this.copyThroughWebview(text);
+        const n = rows.length;
+        vscode.window.setStatusBarMessage(`Copied ${n} row${n === 1 ? '' : 's'} as ${FORMATS[msg.format]}.`, 3000);
+    }
+
+    /**
+     * Puts text on the clipboard through the results webview's native copy event (the same path as copying in an
+     * editor); `vscode.env.clipboard` did not reach the system clipboard on Wayland. Falls back to it when the
+     * webview does not answer.
+     */
+    async copyThroughWebview(text) {
+        const requestId = String(++this.copyRequests);
+        const ready = new Promise(resolve => {
+            this.copyWaiters.set('ready:' + requestId, resolve);
+            setTimeout(() => resolve(false), 1000);
+        });
+        this.results.request({ type: 'copyText', text, requestId });
+        const copied = new Promise(resolve => {
+            this.copyWaiters.set('copied', resolve);
+            setTimeout(() => resolve(false), 1000);
+        });
+        if (await ready) {
+            await vscode.commands.executeCommand('editor.action.clipboardCopyAction');
+        }
+        const ok = await copied;
+        this.copyWaiters.delete('ready:' + requestId);
+        this.copyWaiters.delete('copied');
+        if (!ok) {
+            await vscode.env.clipboard.writeText(text);
+        }
+    }
+
+    /** Opens a cell value: text and JSON in a read-only editor, bytes as an image, a hex dump or a file. */
+    async openValue(cell, column, row) {
+        const v = describeValue(cell, column, row);
+        if (v.kind === 'null') {
+            vscode.window.setStatusBarMessage('The value is NULL.', 3000);
+            return;
+        }
+        if (v.kind === 'text') {
+            await this.showValueText(v.name, v.text, v.language);
+            return;
+        }
+        const buf = v.ref ? this.blobs.get(v.ref) : null;
+        if (!buf) {
+            vscode.window.showWarningMessage('The full value is no longer in memory. Run the statement again.');
+            return;
+        }
+        const items = [
+            ...(v.mime ? [{ label: 'Open Image', id: 'image' }] : []),
+            { label: 'Save to File…', id: 'save' },
+            { label: 'Open as Hex', id: 'hex' },
+            { label: 'Open as Text (UTF-8)', id: 'text' },
+        ];
+        const pick = await vscode.window.showQuickPick(items, { placeHolder: `${v.name} (${buf.length} bytes)` });
+        if (!pick) {
+            return;
+        }
+        if (pick.id === 'hex') {
+            await this.showValueText(v.name + '.hex', hexDump(buf), 'plaintext');
+        } else if (pick.id === 'text') {
+            await this.showValueText(v.name + '.txt', buf.toString('utf8'), 'plaintext');
+        } else if (pick.id === 'image') {
+            const dir = vscode.Uri.joinPath(this.context.globalStorageUri, 'values');
+            fs.mkdirSync(dir.fsPath, { recursive: true });
+            const file = vscode.Uri.joinPath(dir, v.name);
+            fs.writeFileSync(file.fsPath, buf);
+            await vscode.commands.executeCommand('vscode.open', file, { preview: true });
+        } else {
+            const folder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
+            const target = await vscode.window.showSaveDialog({
+                defaultUri: folder ? vscode.Uri.joinPath(folder.uri, v.name) : undefined,
+                saveLabel: 'Save Value',
+            });
+            if (target) {
+                await vscode.workspace.fs.writeFile(target, buf);
+                vscode.window.setStatusBarMessage(`Saved ${buf.length} bytes.`, 3000);
+            }
+        }
+    }
+
+    async showValueText(name, text, language) {
+        const uri = vscode.Uri.from({ scheme: VALUE_SCHEME, path: '/' + name, query: String(++this.valueCount) });
+        this.valueDocs.set(uri.toString(), text);
+        let doc = await vscode.workspace.openTextDocument(uri);
+        if (doc.languageId !== language) {
+            doc = await vscode.languages.setTextDocumentLanguage(doc, language);
+        }
+        await vscode.window.showTextDocument(doc, { preview: true });
+    }
+
+    async reveal(uri, line) {
+        if (!uri) {
+            return;
+        }
+        const doc = await vscode.workspace.openTextDocument(vscode.Uri.parse(uri));
+        const editor = await vscode.window.showTextDocument(doc);
+        const pos = new vscode.Position(Math.max(0, Math.min(line, doc.lineCount - 1)), 0);
+        editor.selection = new vscode.Selection(pos, pos);
+        editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+    }
+
     async onResultsMessage(msg) {
         if (msg.type === 'cancel') {
             await this.cancel();
-        } else if (msg.type === 'copy') {
-            await vscode.env.clipboard.writeText(msg.text);
-            vscode.window.setStatusBarMessage('Copied.', 2000);
-        } else if (msg.type === 'reveal' && this.lastRunUri) {
-            const doc = await vscode.workspace.openTextDocument(this.lastRunUri);
-            const editor = await vscode.window.showTextDocument(doc);
-            const pos = new vscode.Position(Math.min(msg.line, doc.lineCount - 1), 0);
-            editor.selection = new vscode.Selection(pos, pos);
-            editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+        } else if (msg.type === 'copyReady' || msg.type === 'copied') {
+            const key = msg.type === 'copied' ? 'copied' : 'ready:' + msg.requestId;
+            const resolve = this.copyWaiters.get(key);
+            if (resolve) {
+                resolve(true);
+            } else if (msg.type === 'copied') {
+                vscode.window.setStatusBarMessage('Copied.', 2000);
+            }
+        } else if (msg.type === 'reveal') {
+            const r = msg.resultId ? this.results.store.get(msg.resultId) : null;
+            const uri = (r && r.spec && r.spec.uri) || msg.uri || (this.lastRunUri && this.lastRunUri.toString());
+            await this.reveal(uri, msg.line);
+        } else if (msg.type === 'copyData') {
+            await this.copyAs(msg);
+        } else if (msg.type === 'openValue') {
+            await this.openValue(msg.cell, msg.column, msg.row);
+        } else if (msg.type === 'fetchMore') {
+            await this.refetch(msg.resultId, true);
+        } else if (msg.type === 'refetch') {
+            await this.refetch(msg.resultId, false, msg.orderBy, msg.where);
         }
     }
 
@@ -419,7 +697,18 @@ class Extension {
         this.runItem.text = '$(loading~spin) Running…';
         this.runItem.tooltip = 'Click to cancel the running statement';
         this.runItem.command = 'db4code.cancel';
-        this.context.subscriptions.push(this.connItem, this.runItem);
+        this.txItem = vscode.window.createStatusBarItem('db4code.txMode', vscode.StatusBarAlignment.Left, 48);
+        this.txItem.name = 'DB4Code Transaction Mode';
+        this.txItem.command = 'db4code.toggleTransactionMode';
+        this.commitItem = vscode.window.createStatusBarItem('db4code.commit', vscode.StatusBarAlignment.Left, 47);
+        this.commitItem.name = 'DB4Code Commit';
+        this.commitItem.command = 'db4code.commit';
+        this.rollbackItem = vscode.window.createStatusBarItem('db4code.rollback', vscode.StatusBarAlignment.Left, 46);
+        this.rollbackItem.name = 'DB4Code Rollback';
+        this.rollbackItem.text = '$(discard) Rollback';
+        this.rollbackItem.tooltip = 'Roll back the open transaction of this console';
+        this.rollbackItem.command = 'db4code.rollback';
+        this.context.subscriptions.push(this.connItem, this.runItem, this.txItem, this.commitItem, this.rollbackItem);
         this.updateStatusBar();
     }
 
@@ -456,6 +745,131 @@ class Extension {
         } else {
             this.runItem.hide();
         }
+        const l = b && this.lives.get(b.connectionId);
+        const tx = l ? l.session.txState(editor.document.uri.toString()) : { manual: false, pending: 0, open: false };
+        if (b) {
+            this.txItem.text = tx.manual ? '$(git-commit) Tx: Manual' : '$(git-commit) Tx: Auto';
+            this.txItem.tooltip = tx.manual
+                ? 'Manual: changes stay in a transaction until you commit. Click for Auto.'
+                : 'Auto: each statement is committed. Click for Manual.';
+            this.txItem.show();
+        } else {
+            this.txItem.hide();
+        }
+        if (b && (tx.manual || tx.open)) {
+            this.commitItem.text = `$(check) Commit${tx.pending ? ` (${tx.pending})` : ''}`;
+            this.commitItem.tooltip = tx.pending
+                ? `Commit ${tx.pending} statement${tx.pending === 1 ? '' : 's'} of this console`
+                : 'Nothing to commit';
+            this.commitItem.color = tx.pending ? new vscode.ThemeColor('statusBarItem.warningForeground') : undefined;
+            this.commitItem.backgroundColor = tx.pending
+                ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
+            this.commitItem.show();
+            this.rollbackItem.show();
+        } else {
+            this.commitItem.hide();
+            this.rollbackItem.hide();
+        }
+    }
+
+    // ---------------------------------------------------------------- transactions
+
+    /** The bound console of the active editor and its session, or null. */
+    activeConsole() {
+        const editor = vscode.window.activeTextEditor;
+        const b = editor && this.binding(editor.document.uri);
+        if (!b) {
+            return null;
+        }
+        return { key: editor.document.uri.toString(), session: this.live(b.connectionId).session, def: b };
+    }
+
+    async endTransaction(commit) {
+        const c = this.activeConsole();
+        if (!c) {
+            return;
+        }
+        if (this.running.has(c.key)) {
+            vscode.window.showWarningMessage('A statement is still running in this console. Stop it first.');
+            return;
+        }
+        const n = c.session.txState(c.key).pending;
+        await (commit ? c.session.commit(c.key) : c.session.rollback(c.key));
+        this.results.post({ type: 'message', level: 'info', time: new Date().toLocaleTimeString(), uri: c.key,
+            text: `${commit ? 'Committed' : 'Rolled back'}${n ? ` ${n} statement${n === 1 ? '' : 's'}` : ''}.` });
+    }
+
+    async toggleTransactionMode() {
+        const c = this.activeConsole();
+        if (!c) {
+            return;
+        }
+        if (this.running.has(c.key)) {
+            vscode.window.showWarningMessage('A statement is still running in this console. Stop it first.');
+            return;
+        }
+        const tx = c.session.txState(c.key);
+        if (tx.manual && tx.open) {
+            const pick = await vscode.window.showWarningMessage(
+                `${tx.pending} statement${tx.pending === 1 ? ' is' : 's are'} not committed yet.`,
+                {
+                    modal: true,
+                    detail: 'Auto mode commits each statement. Commit or roll back the open transaction first.',
+                },
+                'Commit', 'Rollback');
+            if (!pick) {
+                return;
+            }
+            await (pick === 'Commit' ? c.session.commit(c.key) : c.session.rollback(c.key));
+        }
+        await c.session.setManual(c.key, !tx.manual);
+    }
+
+    /**
+     * A console tab with an open transaction was closed. VS Code cannot stop the close, so this asks right after it;
+     * the connection stays open until the answer.
+     */
+    async consoleClosed(uri) {
+        const key = uri.toString();
+        const b = this.binding(uri);
+        const l = b && this.lives.get(b.connectionId);
+        if (!l) {
+            return;
+        }
+        if (this.running.has(key)) {
+            return; // the statement finishes on its connection; closing the document later cleans up
+        }
+        const tx = l.session.txState(key);
+        if (tx.open) {
+            const pick = await vscode.window.showWarningMessage(
+                `"${path.basename(uri.path)}" was closed with ${tx.pending} uncommitted ` +
+                `statement${tx.pending === 1 ? '' : 's'}.`,
+                { modal: true, detail: 'Closing this dialog without a choice rolls them back.' },
+                'Commit', 'Rollback');
+            try {
+                await (pick === 'Commit' ? l.session.commit(key) : l.session.rollback(key));
+            } catch (err) {
+                vscode.window.showErrorMessage(`${pick === 'Commit' ? 'Commit' : 'Rollback'} failed: ` +
+                    l.session.dialect.describeError(err).message);
+            }
+        }
+        await l.session.closeConsole(key);
+    }
+
+    /** Disconnects after asking when consoles still hold uncommitted statements. */
+    async disconnect(id) {
+        const l = this.live(id);
+        const n = l.session.pendingTotal();
+        if (n > 0) {
+            const go = await vscode.window.showWarningMessage(
+                `"${l.def.name}" has ${n} uncommitted statement${n === 1 ? '' : 's'}.`,
+                { modal: true, detail: 'Disconnecting rolls them back.' }, 'Disconnect');
+            if (go !== 'Disconnect') {
+                return false;
+            }
+        }
+        await l.session.disconnect();
+        return true;
     }
 
     // ---------------------------------------------------------------- explorer actions
@@ -627,13 +1041,16 @@ class Extension {
         reg('db4code.connect', async node => {
             await this.live(node.connId).session.connect();
         });
-        reg('db4code.disconnect', node => this.live(node.connId).session.disconnect());
+        reg('db4code.disconnect', node => this.disconnect(node.connId));
         reg('db4code.reconnect', async node => {
-            const l = this.live(node.connId);
-            await l.session.disconnect();
-            l.meta.invalidate();
-            this.explorer.refresh();
+            if (await this.disconnect(node.connId)) {
+                this.live(node.connId).meta.invalidate();
+                this.explorer.refresh();
+            }
         });
+        reg('db4code.toggleTransactionMode', () => this.toggleTransactionMode());
+        reg('db4code.commit', () => this.endTransaction(true));
+        reg('db4code.rollback', () => this.endTransaction(false));
         reg('db4code.refresh', node => this.refreshNode(node));
         reg('db4code.refreshAll', () => this.refreshNode(null));
         reg('db4code.newConsole', async node => {
@@ -671,10 +1088,20 @@ class Extension {
             return e && this.chooseBinding(e.document.uri);
         });
         reg('db4code.showHistory', () => this.showHistory());
+        reg('db4code.results.copy', () => this.results.request({ type: 'menu', action: 'copyAs', format: 'tsv' }));
+        for (const format of Object.keys(FORMATS)) {
+            reg(`db4code.results.copyAs.${format}`,
+                () => this.results.request({ type: 'menu', action: 'copyAs', format }));
+        }
+        reg('db4code.results.openValue', () => this.results.request({ type: 'menu', action: 'openValue' }));
+        reg('db4code.results.recordView', () => this.results.request({ type: 'menu', action: 'recordView' }));
         reg('db4code.showOutput', () => this.output.show());
 
         c.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(DDL_SCHEME, {
             provideTextDocumentContent: uri => this.provideDdl(uri),
+        }));
+        c.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(VALUE_SCHEME, {
+            provideTextDocumentContent: uri => this.valueDocs.get(uri.toString()) ?? '',
         }));
         c.subscriptions.push(vscode.languages.registerCodeLensProvider({ language: 'sql' }, {
             onDidChangeCodeLenses: this.lensEmitter.event,
@@ -696,10 +1123,28 @@ class Extension {
         this.createStatusBar();
         c.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(() => this.updateStatusBar()));
         c.subscriptions.push(vscode.workspace.onDidCloseTextDocument(doc => {
+            if (doc.uri.scheme === VALUE_SCHEME) {
+                this.valueDocs.delete(doc.uri.toString());
+                return;
+            }
             const b = this.binding(doc.uri);
             const l = b && this.lives.get(b.connectionId);
-            if (l && !this.running.has(doc.uri.toString())) {
+            // an open transaction is handled when its tab closes (consoleClosed), not here
+            if (l && !this.running.has(doc.uri.toString()) && !l.session.txState(doc.uri.toString()).open) {
                 l.session.closeConsole(doc.uri.toString());
+            }
+        }));
+        c.subscriptions.push(vscode.window.tabGroups.onDidChangeTabs(e => {
+            for (const tab of e.closed) {
+                const uri = tab.input instanceof vscode.TabInputText ? tab.input.uri : null;
+                if (!uri || !this.binding(uri)) {
+                    continue;
+                }
+                const stillOpen = vscode.window.tabGroups.all.some(g => g.tabs.some(t =>
+                    t.input instanceof vscode.TabInputText && t.input.uri.toString() === uri.toString()));
+                if (!stillOpen) {
+                    this.consoleClosed(uri).catch(err => this.log(`Closing console: ${err && err.message}`));
+                }
             }
         }));
         c.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => {
@@ -719,12 +1164,10 @@ class Extension {
     }
 
     codeLenses(doc) {
+        // unbound files get lenses too: the first Run asks for the connection
         const b = this.binding(doc.uri);
-        if (!b) {
-            return [];
-        }
-        const def = this.store.get(b.connectionId);
-        const lex = getDialect(def.dialect).lex;
+        const def = b ? this.store.get(b.connectionId) : null;
+        const lex = getDialect(def ? def.dialect : undefined).lex;
         const text = doc.getText();
         return split(text, lex).slice(0, MAX_LENSES).flatMap(s => {
             const range = new vscode.Range(s.line, 0, s.line, 0);
