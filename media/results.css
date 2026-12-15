@@ -1,0 +1,102 @@
+body {
+    overflow: hidden;
+}
+
+#app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+}
+
+.bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 26px;
+    padding: 0 6px;
+    border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+}
+
+.tabs {
+    display: flex;
+    flex: 1;
+    overflow-x: auto;
+    min-width: 0;
+}
+
+.tab {
+    padding: 4px 10px;
+    white-space: nowrap;
+    cursor: pointer;
+    color: var(--vscode-tab-inactiveForeground, var(--vscode-descriptionForeground, #999));
+    border-bottom: 2px solid transparent;
+}
+
+.tab.active {
+    color: var(--vscode-tab-activeForeground, var(--vscode-foreground, #fff));
+    border-bottom-color: var(--vscode-panelTitle-activeBorder, var(--vscode-focusBorder, #007fd4));
+}
+
+.tab.has-error::after {
+    content: ' ●';
+    color: var(--vscode-errorForeground, #f48771);
+}
+
+.info {
+    color: var(--vscode-descriptionForeground, #999);
+    white-space: nowrap;
+}
+
+.stop {
+    padding: 1px 10px;
+}
+
+.sqlline {
+    padding: 3px 8px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--vscode-descriptionForeground, #999);
+    font-family: var(--vscode-editor-font-family, monospace);
+    border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
+}
+
+.grid-host {
+    flex: 1;
+    min-height: 0;
+}
+
+.output {
+    flex: 1;
+    overflow: auto;
+    padding: 4px 8px;
+    font-family: var(--vscode-editor-font-family, monospace);
+    font-size: var(--vscode-editor-font-size, 13px);
+    user-select: text;
+}
+
+.msg {
+    padding: 2px 0;
+    border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.15));
+}
+
+.msg > span {
+    margin-right: 10px;
+}
+
+.msg .time, .msg .sql {
+    color: var(--vscode-descriptionForeground, #999);
+}
+
+.msg .text {
+    white-space: pre-wrap;
+}
+
+.msg.error .text {
+    color: var(--vscode-errorForeground, #f48771);
+}
+
+.empty {
+    padding: 12px;
+    color: var(--vscode-descriptionForeground, #999);
+}

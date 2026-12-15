@@ -1,0 +1,67 @@
+html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    color: var(--vscode-foreground, #ccc);
+    background: var(--vscode-panel-background, var(--vscode-editor-background, #1e1e1e));
+    font-family: var(--vscode-font-family, sans-serif);
+    font-size: var(--vscode-font-size, 13px);
+}
+
+button {
+    font: inherit;
+    color: var(--vscode-button-foreground, #fff);
+    background: var(--vscode-button-background, #0e639c);
+    border: 1px solid var(--vscode-button-border, transparent);
+    padding: 3px 12px;
+    border-radius: 2px;
+    cursor: pointer;
+}
+
+button:hover {
+    background: var(--vscode-button-hoverBackground, #1177bb);
+}
+
+button.secondary {
+    color: var(--vscode-button-secondaryForeground, #fff);
+    background: var(--vscode-button-secondaryBackground, #3a3d41);
+}
+
+button.secondary:hover {
+    background: var(--vscode-button-secondaryHoverBackground, #45494e);
+}
+
+button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+input, select, textarea {
+    font: inherit;
+    color: var(--vscode-input-foreground, #ccc);
+    background: var(--vscode-input-background, #3c3c3c);
+    border: 1px solid var(--vscode-input-border, var(--vscode-panel-border, transparent));
+    padding: 3px 6px;
+    border-radius: 2px;
+    box-sizing: border-box;
+}
+
+select {
+    color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground, #ccc));
+    background: var(--vscode-dropdown-background, var(--vscode-input-background, #3c3c3c));
+}
+
+input:focus, select:focus, textarea:focus {
+    outline: 1px solid var(--vscode-focusBorder, #007fd4);
+    outline-offset: -1px;
+}
+
+a, .link {
+    color: var(--vscode-textLink-foreground, #3794ff);
+    cursor: pointer;
+    text-decoration: none;
+}
+
+a:hover, .link:hover {
+    text-decoration: underline;
+}

@@ -1,0 +1,229 @@
+'use strict';
+// One live connection definition: a metadata connection, one connection per console (so session state such as the
+// current schema or an open transaction belongs to that console), and a control connection for cancelling.
+
+const { EventEmitter } = require('events');
+const { split } = require('./splitter');
+
+class Session extends EventEmitter {
+    /**
+     * @param {object} def  normalized connection definition
+     * @param {object} dialect
+     * @param {object} opts
+     * @param {(kind: string) => Promise<string|undefined>} opts.secret  stored secret of the given kind
+     * @param {(def: object) => Promise<string|undefined>} [opts.askPassword]  asked when no password is stored
+     * @param {(line: string) => void} [opts.log]
+     */
+    constructor(def, dialect, opts) {
+        super();
+        this.def = def;
+        this.dialect = dialect;
+        this.opts = opts;
+        this.status = 'disconnected';
+        this.error = null;
+        this.meta = null;
+        this.metaPromise = null;
+        this.control = null;
+        this.consoles = new Map(); // key -> { conn, schema, running }
+        this.password = undefined;
+        this.serverVersion = '';
+        this.flavor = '';
+        this.disconnects = 0; // lets the explorer collapse the node, so it does not reconnect right away
+    }
+
+    setStatus(status, error) {
+        this.status = status;
+        this.error = error || null;
+        this.emit('status', status, this.error);
+    }
+
+    log(line) {
+        if (this.opts.log) {
+            this.opts.log(line);
+        }
+    }
+
+    async resolvePassword() {
+        if (this.password !== undefined) {
+            return this.password;
+        }
+        let pw = this.def.savePassword ? await this.opts.secret('password') : undefined;
+        if (pw === undefined && this.opts.askPassword) {
+            pw = await this.opts.askPassword(this.def);
+            if (pw === undefined) {
+                throw Object.assign(new Error('Password not entered'), { userCancelled: true });
+            }
+        }
+        this.password = pw || '';
+        return this.password;
+    }
+
+    async open(database) {
+        const d = this.def;
+        const conn = await this.dialect.connect({
+            host: d.host,
+            port: d.port,
+            user: d.user,
+            password: await this.resolvePassword(),
+            database: database || undefined,
+            connectTimeout: d.connectTimeout * 1000,
+            ssl: d.ssl,
+            readOnly: d.readOnly,
+        });
+        try {
+            for (const s of split(d.initSql || '', this.dialect.lex)) {
+                await conn.query(s.text);
+            }
+        } catch (err) {
+            conn.destroy();
+            throw err;
+        }
+        this.serverVersion = conn.version;
+        this.flavor = conn.flavor;
+        return conn;
+    }
+
+    /** The metadata connection, opened on first use. Drives the status shown in the explorer. */
+    connect() {
+        if (this.meta && !this.meta.closed) {
+            return Promise.resolve(this.meta);
+        }
+        if (!this.metaPromise) {
+            this.setStatus('connecting');
+            const started = Date.now();
+            this.metaPromise = this.open(this.def.database).then(conn => {
+                this.meta = conn;
+                this.metaPromise = null;
+                conn.onClose = err => {
+                    this.meta = null;
+                    if (err && this.status === 'connected') {
+                        this.log(`Connection "${this.def.name}" lost: ${this.dialect.describeError(err).message}`);
+                    }
+                };
+                this.log(`Connected to "${this.def.name}" (${conn.version}) in ${Date.now() - started} ms`);
+                this.setStatus('connected');
+                return conn;
+            }, err => {
+                this.metaPromise = null;
+                if (this.dialect.describeError(err).authFailed) {
+                    this.password = undefined; // ask again next time
+                }
+                this.setStatus(err && err.userCancelled ? 'disconnected' : 'error',
+                    err && err.userCancelled ? null : this.dialect.describeError(err).message);
+                throw err;
+            });
+        }
+        return this.metaPromise;
+    }
+
+    /** `{ query, flavor }` for the dialect's metadata functions. */
+    async metaDb() {
+        const conn = await this.connect();
+        return { query: (sql, values) => conn.query(sql, values), flavor: conn.flavor };
+    }
+
+    async consoleConnection(key, schema) {
+        let c = this.consoles.get(key);
+        if (!c || c.conn.closed) {
+            await this.connect();
+            const conn = await this.open(schema || this.def.database);
+            c = { conn, schema: schema || this.def.database || '', running: false };
+            this.consoles.set(key, c);
+            conn.onClose = () => {
+                if (this.consoles.get(key) === c) {
+                    this.consoles.delete(key);
+                }
+            };
+        }
+        if (schema && c.schema !== schema) {
+            await c.conn.query(this.dialect.useSchema(schema));
+            c.schema = schema;
+        }
+        return c;
+    }
+
+    isRunning(key) {
+        const c = this.consoles.get(key);
+        return Boolean(c && c.running);
+    }
+
+    /**
+     * Runs one statement on the console's connection.
+     * @param {string} key  console identity (document URI)
+     * @param {string} sql
+     * @param {{schema?: string, onColumns, onRows, onOk}} handlers
+     */
+    async run(key, sql, handlers) {
+        const c = await this.consoleConnection(key, handlers.schema);
+        if (c.running) {
+            throw new Error('A statement is still running in this console.');
+        }
+        c.running = true;
+        try {
+            await c.conn.execute(sql, handlers);
+        } finally {
+            c.running = false;
+        }
+        return c;
+    }
+
+    /** Remembers a `USE` the user ran, so the next run does not switch back. */
+    noteSchema(key, schema) {
+        const c = this.consoles.get(key);
+        if (c) {
+            c.schema = schema;
+        }
+    }
+
+    async cancel(key) {
+        const c = this.consoles.get(key);
+        if (!c || !c.running) {
+            return false;
+        }
+        if (!this.control || this.control.closed) {
+            this.control = await this.open(undefined);
+        }
+        await this.dialect.killQuery(this.control, c.conn.threadId);
+        return true;
+    }
+
+    async closeConsole(key) {
+        const c = this.consoles.get(key);
+        if (c) {
+            this.consoles.delete(key);
+            await c.conn.close().catch(() => c.conn.destroy());
+        }
+    }
+
+    async disconnect() {
+        const all = [...this.consoles.values()].map(c => c.conn);
+        this.consoles.clear();
+        if (this.meta) {
+            all.push(this.meta);
+        }
+        if (this.control) {
+            all.push(this.control);
+        }
+        this.meta = null;
+        this.control = null;
+        await Promise.all(all.map(conn => conn.close().catch(() => conn.destroy())));
+        this.disconnects++;
+        this.setStatus('disconnected');
+    }
+}
+
+/** Opens and closes one connection to report version, cipher and time; used by Test Connection. */
+async function testConnection(def, password, dialect) {
+    const started = Date.now();
+    const s = new Session(def, dialect, { secret: async () => password });
+    s.password = password || '';
+    const conn = await s.open(def.database);
+    try {
+        const info = await dialect.serverInfo(conn);
+        return { ...info, ms: Date.now() - started };
+    } finally {
+        await conn.close().catch(() => conn.destroy());
+    }
+}
+
+module.exports = { Session, testConnection };

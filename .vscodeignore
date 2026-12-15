@@ -1,0 +1,11 @@
+test/**
+docs/**
+.git/**
+*.vsix
+.github/**
+CLAUDE.md
+node_modules/**/*.d.ts
+node_modules/**/*.md
+node_modules/**/*.map
+node_modules/**/LICENSE*
+!node_modules/**/LICENSE

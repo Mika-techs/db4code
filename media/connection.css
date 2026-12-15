@@ -1,0 +1,86 @@
+body {
+    background: var(--vscode-editor-background, #1e1e1e);
+}
+
+form {
+    max-width: 640px;
+    padding: 8px 24px 24px;
+}
+
+h2 {
+    font-weight: 600;
+    font-size: 1.3em;
+}
+
+h3 {
+    margin: 20px 0 8px;
+    font-size: 1em;
+    font-weight: 600;
+    border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+    padding-bottom: 4px;
+}
+
+.row {
+    display: grid;
+    grid-template-columns: 160px 1fr;
+    align-items: start;
+    gap: 12px;
+    margin: 6px 0;
+}
+
+.row > label {
+    padding-top: 4px;
+}
+
+.control input:not([type="checkbox"]), .control select, .control textarea {
+    width: 100%;
+}
+
+.control textarea {
+    font-family: var(--vscode-editor-font-family, monospace);
+    resize: vertical;
+}
+
+.check {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.hint {
+    margin-top: 3px;
+    color: var(--vscode-descriptionForeground, #999);
+    font-size: 0.92em;
+}
+
+.file {
+    display: flex;
+    gap: 6px;
+}
+
+.file input {
+    flex: 1;
+}
+
+.result {
+    min-height: 1.4em;
+    margin: 16px 0 8px;
+    white-space: pre-wrap;
+}
+
+.result.ok {
+    color: var(--vscode-testing-iconPassed, var(--vscode-charts-green, #89d185));
+}
+
+.result.error {
+    color: var(--vscode-errorForeground, #f48771);
+}
+
+.buttons {
+    display: flex;
+    gap: 8px;
+}
+
+.buttons .spacer {
+    flex: 1;
+}

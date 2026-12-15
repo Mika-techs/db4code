@@ -1,0 +1,106 @@
+.grid-scroll {
+    position: relative;
+    overflow: auto;
+    width: 100%;
+    height: 100%;
+    outline: none;
+    font-family: var(--vscode-editor-font-family, monospace);
+    font-size: var(--vscode-editor-font-size, 13px);
+}
+
+.grid-header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-sideBar-background, #252526));
+}
+
+.grid-body {
+    position: relative;
+}
+
+.grid-row {
+    position: absolute;
+    left: 0;
+    display: flex;
+    height: 22px;
+}
+
+.grid-header-row {
+    position: relative;
+}
+
+.grid-cell {
+    flex: none;
+    box-sizing: border-box;
+    height: 22px;
+    line-height: 21px;
+    padding: 0 6px;
+    overflow: hidden;
+    white-space: pre;
+    text-overflow: ellipsis;
+    border-right: 1px solid var(--vscode-editorGroup-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+    border-bottom: 1px solid var(--vscode-editorGroup-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.2)));
+    cursor: default;
+    user-select: none;
+}
+
+.grid-head {
+    position: relative;
+    font-weight: 600;
+    color: var(--vscode-foreground, #ccc);
+}
+
+.grid-resize {
+    position: absolute;
+    top: 0;
+    right: -3px;
+    width: 6px;
+    height: 100%;
+    cursor: col-resize;
+    z-index: 1;
+}
+
+.grid-rownum {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    text-align: right;
+    color: var(--vscode-editorLineNumber-foreground, #858585);
+    background: var(--vscode-editorGutter-background, var(--vscode-editor-background, #1e1e1e));
+}
+
+.grid-header .grid-rownum {
+    background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-sideBar-background, #252526));
+    z-index: 3;
+}
+
+.grid-cell.num {
+    text-align: right;
+}
+
+.grid-cell.null {
+    color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground, #888));
+    font-style: italic;
+}
+
+.grid-cell.bin {
+    color: var(--vscode-descriptionForeground, #999);
+}
+
+.grid-cell.sel {
+    background: var(--vscode-editor-selectionBackground, var(--vscode-list-activeSelectionBackground, #264f78));
+}
+
+.grid-cell.cur {
+    outline: 1px solid var(--vscode-focusBorder, #007fd4);
+    outline-offset: -1px;
+}
+
+.grid-scroll:not(:focus) .grid-cell.sel {
+    background: var(--vscode-editor-inactiveSelectionBackground, var(--vscode-list-inactiveSelectionBackground, #3a3d41));
+}
+
+.grid-scroll:not(:focus) .grid-cell.cur {
+    outline-color: transparent;
+}

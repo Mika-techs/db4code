@@ -1,0 +1,50 @@
+# DB4Code
+
+A MySQL / MariaDB database tool window for VS Code, modeled on the Database tool window of JetBrains IDEs.
+
+**Status: in development (milestone M1).** Not published yet; install from a local `.vsix`.
+
+## What works
+
+- **Connections**: host, port, user, default schema, color, read-only and production flags, schema filter, connect
+  timeout, SQL run at session start, SSL modes `disabled` … `verify-full` with CA / client certificate / key files.
+  Passwords are kept only in VS Code's SecretStorage (an empty password can be saved too). **Test Connection** shows
+  the server version, the SSL cipher and the time taken. Definitions are stored per user or in `.vscode/db4code.json`
+  for the workspace.
+- **Import** from a Database Client export (`database-client-config.json`).
+- **Database Explorer**: connection → schema → Tables / Views / Routines / Triggers / Events → Columns / Indexes /
+  Foreign keys / Triggers, loaded lazily with one query per level and schema. New Console, Generate SELECT, Show DDL,
+  Copy Name, Refresh, Connect / Disconnect / Reconnect.
+- **SQL consoles**: any `.sql` file can be bound to a connection and schema (status bar). `Ctrl+Enter` runs the
+  statement at the cursor or the selection, `Ctrl+Shift+Enter` the whole script, `Alt+Enter` runs `EXPLAIN`.
+  CodeLens "Run" / "Explain" above each statement. `DELIMITER` and `BEGIN … END` bodies are handled.
+  SELECTs without `LIMIT` get `LIMIT 500` (setting `db4code.resultLimit`). Stop cancels with `KILL QUERY`.
+- **Results** panel: one tab per result set plus an Output tab with messages and errors (click the line to jump).
+  Virtual grid, resizable columns, cell / row / column selection, `Ctrl+C` copies TSV that pastes into spreadsheets.
+  `BIGINT`, `DECIMAL` and dates are shown exactly as the server sends them; `NULL` is shown apart from `'NULL'`.
+- **Safety**: read-only connections refuse writes in the client and run `SET SESSION TRANSACTION READ ONLY`;
+  `UPDATE` / `DELETE` without `WHERE` and writes on production connections ask first.
+- **Query history** per connection (`DB4Code: Show Query History…`), searchable, open again or run again.
+
+The full plan is in `docs/spec.md` in the source repository.
+
+## Settings
+
+| Setting | Default | |
+|---|---|---|
+| `db4code.resultLimit` | 500 | `LIMIT` added to console SELECTs without one; 0 turns it off |
+| `db4code.confirmDmlWithoutWhere` | true | ask before `UPDATE` / `DELETE` without `WHERE` |
+| `db4code.history.maxEntries` | 5000 | |
+| `db4code.log` | `statements` | output channel: `off` / `statements` / `all` |
+| `db4code.nullDisplay` | `<null>` | |
+
+## Development
+
+```sh
+npm install
+node --test test/*.test.js        # unit tests
+node --test test/it/*.test.js     # Docker mysql:8.4 / mariadb:10.11, skipped without Docker
+npx @vscode/vsce package          # builds db4code-<version>.vsix
+```
+
+DB4Code is an independent project and not affiliated with JetBrains.

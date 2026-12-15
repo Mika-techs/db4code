@@ -1,0 +1,105 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const d = require('../src/dialect/mysql');
+const { tokenize } = require('../src/tokenizer');
+
+const tok = sql => tokenize(sql, d.lex);
+const B = '`';
+
+test('quoting', () => {
+    assert.strictEqual(d.quoteIdent('a' + B + 'b'), B + 'a' + B + B + 'b' + B);
+    assert.strictEqual(d.quoteString("it's \\ ok"), "'it''s \\\\ ok'");
+    assert.strictEqual(d.qualify('s', 't'), `${B}s${B}.${B}t${B}`);
+    assert.strictEqual(d.unquoteIdent(`${B}x${B}${B}y${B}`), `x${B}y`);
+});
+
+test('read-only classification', () => {
+    for (const sql of ['SELECT 1', '(SELECT 1) UNION (SELECT 2)', 'SHOW TABLES', 'EXPLAIN SELECT 1', 'USE x',
+        'WITH a AS (SELECT 1) SELECT * FROM a', 'SET @a = 1', 'DESCRIBE t']) {
+        assert.strictEqual(d.isReadOnlyStatement(tok(sql)), true, sql);
+    }
+    for (const sql of ['UPDATE t SET a = 1', 'DELETE FROM t', 'INSERT INTO t VALUES (1)', 'DROP TABLE t',
+        "SELECT * FROM t INTO OUTFILE '/tmp/x'", 'SELECT * FROM t FOR UPDATE', 'SET PASSWORD = \'x\'',
+        'WITH a AS (SELECT 1) DELETE FROM t', 'CALL p()', 'SET GLOBAL x = 1', '']) {
+        assert.strictEqual(d.isReadOnlyStatement(tok(sql)), false, sql);
+    }
+});
+
+test('DML without WHERE', () => {
+    assert.strictEqual(d.isDmlWithoutWhere(tok('UPDATE t SET a = 1')), true);
+    assert.strictEqual(d.isDmlWithoutWhere(tok('DELETE FROM t')), true);
+    assert.strictEqual(d.isDmlWithoutWhere(tok('DELETE FROM t WHERE id = 1')), false);
+    assert.strictEqual(d.isDmlWithoutWhere(tok('UPDATE t SET a = (SELECT 1 FROM u WHERE x)')), true);
+    assert.strictEqual(d.isDmlWithoutWhere(tok('SELECT 1')), false);
+});
+
+test('auto-limit', () => {
+    assert.strictEqual(d.limitClause('SELECT * FROM t;', 500), 'SELECT * FROM t LIMIT 500');
+    assert.strictEqual(d.limitClause('SELECT * FROM t LIMIT 10', 500), null);
+    assert.strictEqual(d.limitClause('SELECT * FROM (SELECT * FROM u LIMIT 1) x', 5),
+        'SELECT * FROM (SELECT * FROM u LIMIT 1) x LIMIT 5');
+    assert.strictEqual(d.limitClause('SELECT * FROM t FOR UPDATE', 5), null);
+    assert.strictEqual(d.limitClause('SHOW TABLES', 5), null);
+    assert.strictEqual(d.limitClause('UPDATE t SET a = 1', 5), null);
+    assert.strictEqual(d.limitClause('WITH a AS (SELECT 1) SELECT * FROM a', 5),
+        'WITH a AS (SELECT 1) SELECT * FROM a LIMIT 5');
+    assert.strictEqual(d.limitClause("SELECT 'x' -- note", 5), "SELECT 'x' LIMIT 5");
+});
+
+test('USE parsing', () => {
+    assert.strictEqual(d.parseUse(tok('USE web_dev')), 'web_dev');
+    assert.strictEqual(d.parseUse(tok(`use ${B}my db${B}`)), 'my db');
+    assert.strictEqual(d.parseUse(tok('SELECT 1')), null);
+});
+
+test('SSL options per mode', () => {
+    assert.strictEqual(d.sslOptions({ mode: 'disabled' }), undefined);
+    assert.deepStrictEqual(d.sslOptions({ mode: 'required' }), { rejectUnauthorized: false });
+    assert.deepStrictEqual(d.sslOptions({ mode: 'preferred' }), { rejectUnauthorized: false });
+    assert.strictEqual(d.sslOptions({ mode: 'verify-full' }).rejectUnauthorized, true);
+    const ca = d.sslOptions({ mode: 'verify-ca' });
+    assert.strictEqual(ca.rejectUnauthorized, true);
+    assert.strictEqual(ca.checkServerIdentity(), undefined);
+});
+
+test('typeCast keeps numbers as strings, JSON as text, BIT as bytes', () => {
+    const field = (type, value) => ({ type, string: () => value, buffer: () => Buffer.from([1]) });
+    assert.strictEqual(d.typeCast(field('LONGLONG', '18446744073709551615')), '18446744073709551615');
+    assert.strictEqual(d.typeCast(field('NEWDECIMAL', '12345678901234567890.1234567890')),
+        '12345678901234567890.1234567890');
+    assert.strictEqual(d.typeCast(field('DOUBLE', '0.1')), '0.1');
+    assert.strictEqual(d.typeCast(field('JSON', '{"a":1}')), '{"a":1}');
+    assert.deepStrictEqual(d.typeCast(field('BIT')), Buffer.from([1]));
+    assert.strictEqual(d.typeCast(field('VARCHAR'), () => 'next'), 'next');
+});
+
+test('error description maps the line and spots cancellation', () => {
+    const e = d.describeError({ sqlMessage: "You have an error near 'x' at line 3", sqlState: '42000', errno: 1064 });
+    assert.strictEqual(e.line, 3);
+    assert.match(e.message, /^\[42000\]\[1064\]/);
+    assert.strictEqual(d.describeError({ sqlMessage: 'Query execution was interrupted', errno: 1317 }).cancelled, true);
+    assert.strictEqual(d.describeError({ code: 'ECONNREFUSED', message: 'connect ECONNREFUSED' }).line, null);
+});
+
+test('closing on purpose is not reported as a lost connection, even if the driver errors while ending', async () => {
+    const { EventEmitter } = require('events');
+    const raw = new EventEmitter();
+    raw.destroyed = 0;
+    raw.destroy = () => { raw.destroyed++; };
+    raw.end = () => raw.emit('error',
+        Object.assign(new Error('write after end'), { code: 'ERR_STREAM_WRITE_AFTER_END' }));
+    const conn = new d.MysqlConnection(raw, '8.4.0');
+    const reported = [];
+    conn.onClose = err => reported.push(err);
+    await conn.close(); // resolves although end() never calls back
+    assert.deepStrictEqual(reported, []);
+    assert.strictEqual(conn.closed, true);
+    assert.strictEqual(raw.destroyed, 1);
+
+    const raw2 = new EventEmitter();
+    const lost = new d.MysqlConnection(raw2, '8.4.0');
+    lost.onClose = err => reported.push(err);
+    raw2.emit('error', new Error('reset'));
+    assert.strictEqual(reported.length, 1, 'an unexpected error still counts as lost');
+});

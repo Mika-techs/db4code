@@ -1,0 +1,523 @@
+{
+    "name": "db4code",
+    "displayName": "DB4Code",
+    "description": "A MySQL/MariaDB database tool window for VS Code: connections, explorer tree, SQL consoles and result grids.",
+    "version": "0.1.0-dev",
+    "publisher": "mika-techs",
+    "license": "MIT",
+    "engines": {
+        "vscode": "^1.95.0"
+    },
+    "categories": [
+        "Other"
+    ],
+    "keywords": [
+        "mysql",
+        "mariadb",
+        "database",
+        "sql",
+        "azure"
+    ],
+    "main": "./src/extension.js",
+    "activationEvents": [
+        "onStartupFinished"
+    ],
+    "contributes": {
+        "viewsContainers": {
+            "activitybar": [
+                {
+                    "id": "db4code",
+                    "title": "Database",
+                    "icon": "media/icon.svg"
+                }
+            ],
+            "panel": [
+                {
+                    "id": "db4codeResults",
+                    "title": "Database Results",
+                    "icon": "media/icon.svg"
+                }
+            ]
+        },
+        "views": {
+            "db4code": [
+                {
+                    "id": "db4code.explorer",
+                    "name": "Database Explorer"
+                }
+            ],
+            "db4codeResults": [
+                {
+                    "type": "webview",
+                    "id": "db4code.results",
+                    "name": "Results"
+                }
+            ]
+        },
+        "viewsWelcome": [
+            {
+                "view": "db4code.explorer",
+                "contents": "No connections yet.\n[Add Connection](command:db4code.addConnection)\n[Import from Database Client](command:db4code.importDatabaseClient)"
+            }
+        ],
+        "commands": [
+            {
+                "command": "db4code.addConnection",
+                "title": "Add Connection…",
+                "category": "DB4Code",
+                "icon": "$(add)"
+            },
+            {
+                "command": "db4code.editConnection",
+                "title": "Edit Connection…",
+                "category": "DB4Code",
+                "icon": "$(edit)"
+            },
+            {
+                "command": "db4code.duplicateConnection",
+                "title": "Duplicate Connection",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.deleteConnection",
+                "title": "Delete Connection",
+                "category": "DB4Code",
+                "icon": "$(trash)"
+            },
+            {
+                "command": "db4code.importDatabaseClient",
+                "title": "Import Connections from Database Client…",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.connect",
+                "title": "Connect",
+                "category": "DB4Code",
+                "icon": "$(plug)"
+            },
+            {
+                "command": "db4code.disconnect",
+                "title": "Disconnect",
+                "category": "DB4Code",
+                "icon": "$(debug-disconnect)"
+            },
+            {
+                "command": "db4code.reconnect",
+                "title": "Reconnect",
+                "category": "DB4Code",
+                "icon": "$(debug-restart)"
+            },
+            {
+                "command": "db4code.refresh",
+                "title": "Refresh",
+                "category": "DB4Code",
+                "icon": "$(refresh)"
+            },
+            {
+                "command": "db4code.refreshAll",
+                "title": "Refresh All",
+                "category": "DB4Code",
+                "icon": "$(refresh)"
+            },
+            {
+                "command": "db4code.newConsole",
+                "title": "New Console",
+                "category": "DB4Code",
+                "icon": "$(terminal)"
+            },
+            {
+                "command": "db4code.generateSelect",
+                "title": "Generate SELECT",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.showDdl",
+                "title": "Show DDL",
+                "category": "DB4Code",
+                "icon": "$(code)"
+            },
+            {
+                "command": "db4code.copyName",
+                "title": "Copy Name",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.copyQualifiedName",
+                "title": "Copy Qualified Name",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.runStatement",
+                "title": "Run Statement",
+                "category": "DB4Code",
+                "icon": "$(play)"
+            },
+            {
+                "command": "db4code.runScript",
+                "title": "Run Script",
+                "category": "DB4Code",
+                "icon": "$(run-all)"
+            },
+            {
+                "command": "db4code.explainStatement",
+                "title": "Explain Statement",
+                "category": "DB4Code",
+                "icon": "$(lightbulb)"
+            },
+            {
+                "command": "db4code.cancel",
+                "title": "Cancel Running Statement",
+                "category": "DB4Code",
+                "icon": "$(debug-stop)"
+            },
+            {
+                "command": "db4code.selectConnection",
+                "title": "Choose Connection and Schema for This File…",
+                "category": "DB4Code",
+                "icon": "$(database)"
+            },
+            {
+                "command": "db4code.showHistory",
+                "title": "Show Query History…",
+                "category": "DB4Code",
+                "icon": "$(history)"
+            },
+            {
+                "command": "db4code.showOutput",
+                "title": "Show Log",
+                "category": "DB4Code"
+            }
+        ],
+        "menus": {
+            "commandPalette": [
+                {
+                    "command": "db4code.editConnection",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.duplicateConnection",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.deleteConnection",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.connect",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.disconnect",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.reconnect",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.refresh",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.generateSelect",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.showDdl",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.copyName",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.copyQualifiedName",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.runStatement",
+                    "when": "editorLangId == sql"
+                },
+                {
+                    "command": "db4code.runScript",
+                    "when": "editorLangId == sql"
+                },
+                {
+                    "command": "db4code.explainStatement",
+                    "when": "editorLangId == sql"
+                },
+                {
+                    "command": "db4code.selectConnection",
+                    "when": "editorLangId == sql"
+                }
+            ],
+            "view/title": [
+                {
+                    "command": "db4code.addConnection",
+                    "when": "view == db4code.explorer",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "db4code.refreshAll",
+                    "when": "view == db4code.explorer",
+                    "group": "navigation@2"
+                },
+                {
+                    "command": "db4code.showHistory",
+                    "when": "view == db4code.explorer",
+                    "group": "navigation@3"
+                },
+                {
+                    "command": "db4code.importDatabaseClient",
+                    "when": "view == db4code.explorer",
+                    "group": "more@1"
+                },
+                {
+                    "command": "db4code.showOutput",
+                    "when": "view == db4code.explorer",
+                    "group": "more@2"
+                }
+            ],
+            "view/item/context": [
+                {
+                    "command": "db4code.newConsole",
+                    "when": "view == db4code.explorer && (viewItem =~ /^connection/ || viewItem == schema)",
+                    "group": "inline@1"
+                },
+                {
+                    "command": "db4code.newConsole",
+                    "when": "view == db4code.explorer && (viewItem =~ /^connection/ || viewItem == schema || viewItem =~ /^(table|view)$/)",
+                    "group": "1_open@1"
+                },
+                {
+                    "command": "db4code.generateSelect",
+                    "when": "view == db4code.explorer && viewItem =~ /^(table|view)$/",
+                    "group": "1_open@2"
+                },
+                {
+                    "command": "db4code.showDdl",
+                    "when": "view == db4code.explorer && viewItem =~ /^(table|view|procedure|function|trigger|event)$/",
+                    "group": "1_open@3"
+                },
+                {
+                    "command": "db4code.connect",
+                    "when": "view == db4code.explorer && viewItem == connection-disconnected",
+                    "group": "2_conn@1"
+                },
+                {
+                    "command": "db4code.reconnect",
+                    "when": "view == db4code.explorer && viewItem =~ /^connection-(connected|error)/",
+                    "group": "2_conn@2"
+                },
+                {
+                    "command": "db4code.disconnect",
+                    "when": "view == db4code.explorer && viewItem =~ /^connection-(connected|error)/",
+                    "group": "2_conn@3"
+                },
+                {
+                    "command": "db4code.refresh",
+                    "when": "view == db4code.explorer && (viewItem =~ /^connection-(connected|error)/ || viewItem == schema || viewItem =~ /^(table|view)$/ || viewItem =~ /^folder/)",
+                    "group": "3_refresh@1"
+                },
+                {
+                    "command": "db4code.copyName",
+                    "when": "view == db4code.explorer && viewItem =~ /^(schema|table|view|procedure|function|trigger|event|column)$/",
+                    "group": "4_copy@1"
+                },
+                {
+                    "command": "db4code.copyQualifiedName",
+                    "when": "view == db4code.explorer && (viewItem =~ /^(table|view|procedure|function|trigger|event)$/ || viewItem == column)",
+                    "group": "4_copy@2"
+                },
+                {
+                    "command": "db4code.editConnection",
+                    "when": "view == db4code.explorer && viewItem =~ /^connection/",
+                    "group": "5_edit@1"
+                },
+                {
+                    "command": "db4code.duplicateConnection",
+                    "when": "view == db4code.explorer && viewItem =~ /^connection/",
+                    "group": "5_edit@2"
+                },
+                {
+                    "command": "db4code.deleteConnection",
+                    "when": "view == db4code.explorer && viewItem =~ /^connection/",
+                    "group": "5_edit@3"
+                }
+            ],
+            "editor/title": [
+                {
+                    "command": "db4code.runScript",
+                    "when": "editorLangId == sql && db4code.bound && !db4code.running",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "db4code.cancel",
+                    "when": "editorLangId == sql && db4code.running",
+                    "group": "navigation@1"
+                }
+            ],
+            "editor/context": [
+                {
+                    "command": "db4code.runStatement",
+                    "when": "editorLangId == sql",
+                    "group": "db4code@1"
+                },
+                {
+                    "command": "db4code.runScript",
+                    "when": "editorLangId == sql",
+                    "group": "db4code@2"
+                },
+                {
+                    "command": "db4code.explainStatement",
+                    "when": "editorLangId == sql",
+                    "group": "db4code@3"
+                },
+                {
+                    "command": "db4code.selectConnection",
+                    "when": "editorLangId == sql",
+                    "group": "db4code@4"
+                }
+            ]
+        },
+        "keybindings": [
+            {
+                "command": "db4code.runStatement",
+                "key": "ctrl+enter",
+                "mac": "cmd+enter",
+                "when": "editorTextFocus && editorLangId == sql"
+            },
+            {
+                "command": "db4code.runScript",
+                "key": "ctrl+shift+enter",
+                "mac": "cmd+shift+enter",
+                "when": "editorTextFocus && editorLangId == sql"
+            },
+            {
+                "command": "db4code.explainStatement",
+                "key": "alt+enter",
+                "when": "editorTextFocus && editorLangId == sql"
+            }
+        ],
+        "configuration": {
+            "title": "DB4Code",
+            "properties": {
+                "db4code.resultLimit": {
+                    "type": "integer",
+                    "default": 500,
+                    "minimum": 0,
+                    "description": "LIMIT added to SELECTs run from a console that have none. 0 turns it off."
+                },
+                "db4code.pageSize": {
+                    "type": "integer",
+                    "default": 500,
+                    "minimum": 1,
+                    "description": "Rows per page in the table editor."
+                },
+                "db4code.confirmDmlWithoutWhere": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Ask before running UPDATE or DELETE without WHERE."
+                },
+                "db4code.keywordCase": {
+                    "type": "string",
+                    "enum": [
+                        "upper",
+                        "lower",
+                        "preserve"
+                    ],
+                    "default": "upper",
+                    "description": "Keyword case for the formatter and completion."
+                },
+                "db4code.history.maxEntries": {
+                    "type": "integer",
+                    "default": 5000,
+                    "minimum": 0,
+                    "description": "Query history entries kept."
+                },
+                "db4code.log": {
+                    "type": "string",
+                    "enum": [
+                        "off",
+                        "statements",
+                        "all"
+                    ],
+                    "default": "statements",
+                    "description": "What the DB4Code output channel logs. Parameter values from data editing are never logged."
+                },
+                "db4code.nullDisplay": {
+                    "type": "string",
+                    "default": "<null>",
+                    "description": "How NULL is shown in result grids."
+                },
+                "db4code.dateTimeFormat": {
+                    "type": "string",
+                    "enum": [
+                        "raw"
+                    ],
+                    "default": "raw",
+                    "description": "`raw` shows dates exactly as the server sends them."
+                }
+            }
+        },
+        "colors": [
+            {
+                "id": "db4code.connection.red",
+                "description": "Connection color \"red\" (explorer icon, status bar, console tab).",
+                "defaults": {
+                    "dark": "charts.red",
+                    "light": "charts.red",
+                    "highContrast": "charts.red"
+                }
+            },
+            {
+                "id": "db4code.connection.orange",
+                "description": "Connection color \"orange\" (explorer icon, status bar, console tab).",
+                "defaults": {
+                    "dark": "charts.orange",
+                    "light": "charts.orange",
+                    "highContrast": "charts.orange"
+                }
+            },
+            {
+                "id": "db4code.connection.yellow",
+                "description": "Connection color \"yellow\" (explorer icon, status bar, console tab).",
+                "defaults": {
+                    "dark": "charts.yellow",
+                    "light": "charts.yellow",
+                    "highContrast": "charts.yellow"
+                }
+            },
+            {
+                "id": "db4code.connection.green",
+                "description": "Connection color \"green\" (explorer icon, status bar, console tab).",
+                "defaults": {
+                    "dark": "charts.green",
+                    "light": "charts.green",
+                    "highContrast": "charts.green"
+                }
+            },
+            {
+                "id": "db4code.connection.blue",
+                "description": "Connection color \"blue\" (explorer icon, status bar, console tab).",
+                "defaults": {
+                    "dark": "charts.blue",
+                    "light": "charts.blue",
+                    "highContrast": "charts.blue"
+                }
+            },
+            {
+                "id": "db4code.connection.purple",
+                "description": "Connection color \"purple\" (explorer icon, status bar, console tab).",
+                "defaults": {
+                    "dark": "charts.purple",
+                    "light": "charts.purple",
+                    "highContrast": "charts.purple"
+                }
+            }
+        ]
+    },
+    "dependencies": {
+        "mysql2": "^3.26.6"
+    }
+}

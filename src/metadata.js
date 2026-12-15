@@ -1,0 +1,95 @@
+'use strict';
+// Metadata cache per connection. Each level loads with one query per schema (all tables of a schema, all columns of
+// a schema, …), never per table, so opening a schema with hundreds of tables stays cheap. Concurrent requests for the
+// same level share one query.
+
+const LEVELS = ['tables', 'columns', 'indexes', 'foreignKeys', 'routines', 'triggers', 'events'];
+const LOADERS = {
+    tables: 'listTables',
+    columns: 'listColumns',
+    indexes: 'listIndexes',
+    foreignKeys: 'listForeignKeys',
+    routines: 'listRoutines',
+    triggers: 'listTriggers',
+    events: 'listEvents',
+};
+
+class MetadataCache {
+    /**
+     * @param {object} dialect
+     * @param {() => Promise<{query: Function, flavor: string}>} getDb
+     */
+    constructor(dialect, getDb) {
+        this.dialect = dialect;
+        this.getDb = getDb;
+        this.schemaList = null;
+        this.bySchema = new Map(); // schema -> { level -> Promise<array> }
+    }
+
+    schemas() {
+        if (!this.schemaList) {
+            this.schemaList = this.getDb().then(db => this.dialect.listSchemas(db));
+            this.schemaList.catch(() => {
+                this.schemaList = null;
+            });
+        }
+        return this.schemaList;
+    }
+
+    level(schema, level) {
+        if (!LOADERS[level]) {
+            throw new Error(`Unknown metadata level: ${level}`);
+        }
+        let entry = this.bySchema.get(schema);
+        if (!entry) {
+            entry = {};
+            this.bySchema.set(schema, entry);
+        }
+        if (!entry[level]) {
+            const p = this.getDb().then(db => this.dialect[LOADERS[level]](db, schema));
+            entry[level] = p;
+            p.catch(() => {
+                if (entry[level] === p) {
+                    delete entry[level];
+                }
+            });
+        }
+        return entry[level];
+    }
+
+    /** Items of a level that belong to one table (columns, indexes, foreign keys, triggers). */
+    async forTable(schema, table, level) {
+        const all = await this.level(schema, level);
+        return all.filter(x => x.table === table);
+    }
+
+    /** Already loaded data of a level, or null; never queries. For completion and hover. */
+    async peek(schema, level) {
+        const entry = this.bySchema.get(schema);
+        return entry && entry[level] ? entry[level].catch(() => null) : null;
+    }
+
+    invalidate(schema) {
+        if (schema === undefined) {
+            this.schemaList = null;
+            this.bySchema.clear();
+        } else {
+            this.bySchema.delete(schema);
+        }
+    }
+
+    invalidateTable(schema) {
+        // Levels are loaded per schema, so refreshing one table reloads its schema's column-level data, but keeps
+        // the table list (the table itself is still there).
+        const entry = this.bySchema.get(schema);
+        if (entry) {
+            for (const level of LEVELS) {
+                if (level !== 'tables') {
+                    delete entry[level];
+                }
+            }
+        }
+    }
+}
+
+module.exports = { MetadataCache, LEVELS };

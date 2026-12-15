@@ -1,0 +1,352 @@
+# DB4Code: specification
+
+A MySQL/MariaDB database tool window for VS Code, modeled on the JetBrains Database tool window and roughly at the
+feature level of Database Client (`cweijan.vscode-mysql-client2`), with no features held back behind a paid license.
+Target: an editor you can use every day against MySQL 8.x / Azure Database for MySQL Flexible Server and MariaDB 10.6+.
+
+## 1. Scope
+
+### In scope
+
+- MySQL 8.0/8.4 and MariaDB 10.6+ for now. **PostgreSQL follows after v1**, so everything database-specific
+  sits behind the dialect interface (section 4.3) from M1 on, and nothing outside `src/dialect/` may assume MySQL.
+- Connections, the explorer tree, SQL consoles, result grids, editing table data, completion, DDL and a table
+  designer, ER diagrams, export/import, query history, formatting, and safety features.
+
+### Out of scope (non-goals)
+
+- IntelliJ-level SQL analysis: inspections, rename refactoring, data-flow checks.
+- SQL embedded in Java/JPQL strings.
+- Schema diff and migration generation, and data compare. These could come in a later version.
+- NoSQL databases, Redis, SSH terminals, SFTP, Docker: none of the extra tools Database Client bundles.
+- Telemetry or online services of any kind.
+
+## 2. Feature requirements
+
+Each area lists what it must do and the **acceptance** check for "done".
+
+### 2.1 Connections
+
+- Fields:
+  - name, host, port, user, password, default schema
+  - color (tints the console tab, the status bar and the explorer row)
+  - read-only flag
+  - a filter of which schemas to show
+  - connect timeout
+  - SQL run at session start (e.g. `SET time_zone`)
+- SSL modes: `disabled`, `preferred`, `required`, `verify-ca`, `verify-full`, with optional CA, client certificate
+  and key files. Azure Flexible Server works with `required` and the default CA bundle.
+- SSH tunnel: host, port, user, password or private key file (+ passphrase), with a local port forward opened per
+  connection.
+- Storage:
+  - connection definitions go in `globalState`, or in `.vscode/db4code.json` for connections that belong to a
+    workspace
+  - **passwords and passphrases only in `SecretStorage`**, never in settings, state or log files
+- **Test Connection** button in the connection dialog. It reports the server version, the SSL cipher in use, and the
+  time taken.
+- Import:
+  - Database Client export JSON (`database-client-config.json`)
+  - IntelliJ `.idea/dataSources.xml` + `dataSources.local.xml` (host, port, schema and user; the password is asked
+    for once)
+- **Acceptance:** a MySQL dev server on Azure connects over SSL. A
+  connection through an SSH tunnel works against a local Docker MySQL. After a VS Code restart, nothing is asked for
+  again.
+
+### 2.2 Explorer tree
+
+- Levels: connection → schema → `Tables` / `Views` / `Routines` / `Triggers` / `Events`.
+  - Under each table: `Columns` (name, type, nullability, default, key marker), `Indexes`, `Foreign keys`,
+    `Triggers`.
+- Loads lazily from `information_schema`, with one query per level per schema (not per table).
+- Refresh on a connection, a schema or a single table.
+- Filter-as-you-type over the loaded tree.
+- Context actions:
+  - Open Table (data editor)
+  - New Console
+  - Show DDL
+  - Copy Name / Copy Qualified Name
+  - Generate SELECT / INSERT / UPDATE / DELETE
+  - Modify Table (designer)
+  - ER Diagram
+  - Export Data
+  - Import Data
+  - Truncate / Drop (each confirmed with a modal that names the object)
+- Disconnect / Reconnect, with a status icon per connection (connected / connecting / error + tooltip).
+- **Acceptance:** opening a schema with 300 tables takes at most 2 queries and stays under 1 s on the dev server.
+
+### 2.3 SQL console
+
+- A console is a `.sql` editor tied to a connection and default schema. The binding is stored per file URI, so normal
+  `.sql` files can be tied to a connection too.
+  - The status bar item shows and switches connection and schema.
+  - CodeLens above each statement: "Run", "Explain".
+- Running:
+  - `Ctrl+Enter` runs the statement under the cursor (or the selection).
+  - `Ctrl+Shift+Enter` runs the whole script.
+  - `Alt+Enter` runs `EXPLAIN` / `EXPLAIN ANALYZE`.
+- Statement splitter: handles strings, quoted identifiers, `--`, `#` and `/* */` comments, `DELIMITER` lines, and
+  `BEGIN … END` bodies.
+- Parameters: `:name` / `?` placeholders prompt for values, and the last values are remembered per console.
+- Cancel: a stop button runs `KILL QUERY <id>` over a separate control connection.
+- Transactions:
+  - **Auto** (default) commits each statement. **Manual** opens a transaction, and the status bar shows Commit /
+    Rollback and the number of pending statements.
+  - When a console with an open transaction is closed, it asks first.
+- Auto-limit: a `SELECT` without its own `LIMIT` gets `LIMIT <n>` (setting, default 500). Fetching more is a button
+  on the result.
+- Before `UPDATE` / `DELETE` without `WHERE`, it asks first with a modal.
+- On a read-only connection, any non-read statement is refused before it is sent.
+- **Acceptance:** a script with a stored procedure using `DELIMITER $$` runs statement by statement. A 60 s
+  `SELECT SLEEP(60)` can be cancelled within 1 s.
+
+### 2.4 Results
+
+- A results panel (webview) at the bottom, with one tab per result. Results can be pinned, and the next run reuses
+  unpinned tabs.
+  - Each tab shows the row count, the time taken and the SQL (with the console line it came from).
+  - Messages and errors go to an output tab, with the error position mapped back to the console line where MySQL
+    reports one.
+- Grid:
+  - **virtual scrolling** (100 000 rows at a steady 60 fps)
+  - resizable columns, frozen header, row numbers
+  - selecting cells, rows or columns, with Shift/Ctrl
+- Values:
+  - `NULL` shown apart from the text `'NULL'`
+  - right-aligned numbers
+  - `DECIMAL` / `BIGINT` shown exactly, without going through a JavaScript number
+  - dates exactly as the server sends them (zero dates included)
+  - JSON collapsed to one line
+  - BLOB shown as a hex/size preview (image preview for PNG/JPEG/GIF)
+- Sorting and filtering: clicking a header sorts on the server (`ORDER BY`), Ctrl+click adds a second sort. A WHERE
+  field above the grid adds to the query and re-runs it, as in IntelliJ.
+- Record view: one row shown vertically (`Ctrl+Q`-style toggle).
+- A value editor for long text, JSON (formatted) and BLOB (load / save file).
+- Copy as TSV (default, so it pastes into Excel), CSV, JSON, Markdown table, SQL `INSERT`s, or SQL `IN (…)` list.
+- **Acceptance:** `SELECT` of 100 000 rows × 20 columns scrolls smoothly; `BIGINT UNSIGNED` max and
+  `DECIMAL(30,10)` show exactly; copy → paste into LibreOffice Calc keeps the columns.
+
+### 2.5 Editing table data
+
+- Open Table shows a grid over `SELECT * FROM t` with the same WHERE / ORDER BY / paging controls.
+- Editing a cell (double-click / F2 / typing), add row, clone row, delete rows, set a value to NULL / DEFAULT.
+- Changes wait until submitted and are highlighted: changed cells, new rows, deleted rows struck through.
+  - **Submit** (`Ctrl+Enter`) shows the generated statements in a preview and then runs them in one transaction.
+  - **Revert** throws the changes away.
+- Rows are identified by the primary key, or else a non-null unique key. Without either the grid is read-only, with a
+  banner explaining why.
+- `UPDATE … WHERE <pk> = ?` uses parameters, never values built into the SQL string. Afterwards it checks
+  `affectedRows === 1` and rolls back the whole submit otherwise.
+- Edits respect the column type: no saving text into a number column, and JSON is checked before submit.
+- **Acceptance:** editing, inserting and deleting on a table with a composite PK works; a table without a key cannot
+  be edited; a submit where one row was deleted in the meantime rolls back and says which row.
+
+### 2.6 Completion and navigation
+
+- Completes, by position in the statement:
+  - keywords
+  - schemas, tables and views after `FROM` / `JOIN` / `UPDATE` / `INTO`
+  - columns after `SELECT` / `WHERE` / `ON` / `SET` / `ORDER BY`, and after `alias.` / `table.`
+  - functions (built-in list for each dialect)
+- Alias resolution within the current statement (`FROM tarif t JOIN …` → `t.` completes `tarif` columns), including
+  subqueries in `FROM` and CTE names.
+- Metadata comes from the explorer cache. Missing schemas load in the background on first use.
+- Hover on a table or column shows its type, nullability, default and comment.
+- Go to Definition on a table opens its DDL.
+- A tolerant tokenizer and context analysis written in this project; no full SQL parser library (section 4.4).
+- **Acceptance:** typing `SELECT t. FROM tarif t` with the cursor after `t.` offers only `tarif` columns, within
+  50 ms on a cached schema.
+
+### 2.7 DDL and table designer
+
+- Show DDL: `SHOW CREATE TABLE/VIEW/PROCEDURE/FUNCTION/TRIGGER/EVENT` in a read-only SQL editor.
+- Table designer (webview) with tabs: Columns, Indexes, Foreign Keys, Options (engine, charset, collation, comment).
+  - Applying shows the generated `ALTER TABLE` / `CREATE TABLE` in a preview to run or copy.
+  - Never drops and recreates a table to apply a change.
+- **Acceptance:** add a column, rename a column, add a composite index and an FK; the preview SQL runs cleanly on
+  MySQL 8.4 and MariaDB 10.11.
+
+### 2.8 ER diagram
+
+- From a schema or a selection of tables, with relationships from the declared foreign keys.
+- **Virtual relationships**: the user can add relations that are missing as FKs (stored per connection). Many legacy
+  schemas have no FKs, which is what made Database Client's diagram useless for such schemas.
+- Layered layout with ELK.js (vendored in `media/vendor/`). Tables can be dragged, and positions are saved per
+  diagram.
+- Zoom/pan, column details on/off, highlight neighbours on hover.
+- Export SVG and PNG.
+- **Acceptance:** a 150-table schema lays out in under 2 s.
+
+### 2.9 Export and import
+
+- Export a result or table to:
+  - CSV (separator, quoting, header, encoding)
+  - JSON
+  - SQL `INSERT` (with batch size)
+  - Markdown
+  - No XLSX. TSV copy and CSV export cover spreadsheets.
+- Exports stream (`query().stream()`), so a million-row export does not load everything into memory.
+- Dump: a schema or tables to a `.sql` file (DDL + data). Uses `mysqldump` if it is on the `PATH` and the user picks
+  it; otherwise the built-in generator.
+- Import CSV into a table:
+  - map columns
+  - preview the first 20 rows
+  - insert in batches
+  - stop or keep going on errors
+- Run SQL file: streams a `.sql` file through the statement splitter with a progress bar.
+
+### 2.10 History and formatting
+
+- Query history per connection (SQL, time, duration, row count, success). It can be searched, reopened in a console,
+  or used to run a query again. The last 5 000 entries are kept in `globalStorageUri`.
+- Format SQL (`Shift+Alt+F` on a console) with `sql-formatter` (MySQL dialect, keyword case set in settings).
+
+### 2.11 Safety
+
+- Read-only connections, enforced in two places: the statement is checked client-side, **and** the session runs
+  `SET SESSION TRANSACTION READ ONLY` where the server supports it.
+- Connections marked `production` (color red) ask before any statement that changes data.
+- Passwords never appear in logs, errors, the output channel or exported configs.
+- The output channel `DB4Code` logs SQL with its duration (setting: off / statements / everything), never
+  parameter values from data editing.
+
+## 3. Settings (`db4code.*`)
+
+| Setting | Default | |
+|---|---|---|
+| `resultLimit` | 500 | auto `LIMIT` for SELECTs from the console |
+| `pageSize` | 500 | rows per page in the table editor |
+| `confirmDmlWithoutWhere` | true | |
+| `keywordCase` | `upper` | formatter and completion |
+| `history.maxEntries` | 5000 | |
+| `log` | `statements` | `off` / `statements` / `all` |
+| `nullDisplay` | `<null>` | |
+| `dateTimeFormat` | `raw` | `raw` keeps the server string |
+
+## 4. Architecture
+
+### 4.1 Layout (same split as git4code)
+
+| Path | |
+|---|---|
+| `src/extension.js` | activation, commands, tree/webview providers, status bar |
+| `src/connections.js` | connection model, storage, SecretStorage, import |
+| `src/session.js` | one live connection: pool, control connection for KILL, transaction state, SSH tunnel |
+| `src/dialect/mysql.js` | metadata queries, DDL generation, quoting, type mapping, keywords/functions |
+| `src/metadata.js` | metadata cache per connection/schema, invalidated on DDL and on refresh |
+| `src/splitter.js` | statement splitter (DELIMITER, comments, strings) |
+| `src/completion.js` | tokenizer + statement context + candidates (pure, testable) |
+| `src/editing.js` | pending changes → parameterized DML, row identity |
+| `src/export/*.js` | CSV, JSON, SQL, Markdown writers (streaming) |
+| `src/history.js` | query history store |
+| `media/grid.js`, `media/grid.css` | virtual grid, shared by results, table editor and import preview |
+| `media/results.js`, `media/table-editor.js`, `media/designer.js`, `media/erd.js`, `media/connection.js` | webviews |
+| `media/vendor/` | `elk.bundled.js`, nothing else unless agreed |
+| `test/` | `node:test` suites |
+
+As in git4code, only `src/extension.js` and the view providers `require('vscode')`. Everything else runs in plain
+Node so the tests can load it.
+
+### 4.2 Extension host ↔ webview protocol
+
+- `postMessage` with `{ type, requestId, … }`. Results stream to the grid in chunks of 1 000 rows (`rows-chunk`)
+  rather than as one message, so the UI stays responsive.
+- The extension host keeps the full result for the active tab; the grid asks for row ranges when it scrolls
+  (`get-rows {from, to}`) once a result exceeds 10 000 rows.
+- Webview CSP: nonce scripts only, no inline handlers, no remote resources. Colors only from `var(--vscode-…)` with
+  fallback chains.
+
+### 4.3 Dialect interface
+
+```js
+{
+    quoteIdent(name), quoteString(s),
+    listSchemas(session), listTables(session, schema), listColumns(session, schema),
+    listIndexes(session, schema), listForeignKeys(session, schema), listRoutines(session, schema),
+    showCreate(session, kind, schema, name),
+    killQuery(control, connectionId),
+    limitClause(sql, n), isReadOnlyStatement(tokens),
+    keywords, functions, typeMapping
+}
+```
+
+MySQL and MariaDB share `mysql.js` and differ only by flags read from `SELECT VERSION()`.
+
+Because PostgreSQL comes next, the interface is enforced strictly from M1 on:
+
+- No SQL text, identifier quoting, `information_schema` query, type name or driver call outside `src/dialect/`.
+  Splitter, completion, editing and exporters get keywords, quoting and type info from the dialect object.
+- Driver access (`mysql2`) only in `src/dialect/mysql.js` behind `connect()` / `query()` / `stream()` /
+  `close()`, so `pg` can plug in later.
+- Things PostgreSQL needs that MySQL lacks are already in the model, even if MySQL leaves them empty: a
+  database → schema level, sequences, `RETURNING`, and `$1` placeholders.
+- A test (`test/dialect-boundary.test.js`) fails when `src/` outside `src/dialect/` requires `mysql2` or contains
+  backtick-quoted identifiers.
+
+### 4.4 Dependencies
+
+git4code ships with no dependencies; that is not realistic here, so the rule is: **runtime dependencies only from
+this list**, no bundler, and `node_modules` goes into the `.vsix` (`vsce package` without `--no-dependencies`).
+
+| Package | Why | Notes |
+|---|---|---|
+| `mysql2` | MySQL protocol, SSL, streaming, prepared statements | `supportBigNumbers: true`, `bigNumberStrings: true`, `decimalNumbers: false`, `dateStrings: true`, `typeCast` for BIT/BLOB |
+| `ssh2` | SSH tunnels | optional native crypto is not needed |
+| `sql-formatter` | Format SQL | |
+| `elkjs` | ER layout | vendored as `media/vendor/elk.bundled.js` (webview) |
+
+Rejected: `dt-sql-parser` / ANTLR grammars (MBs, slow cold start; a tolerant tokenizer is enough for completion),
+AG Grid / Glide (license or React dependency; one virtual grid shared everywhere is less than either costs), `knex` /
+ORMs.
+
+### 4.5 Data correctness rules
+
+- Never turn `BIGINT`, `DECIMAL` or `BIT` into a JavaScript number. They stay strings (or `Buffer` for BIT) end to
+  end.
+- Dates stay as the server's string (`dateStrings: true`). There is no time zone conversion anywhere in the
+  extension.
+- Connection charset `utf8mb4`. `BINARY` / `VARBINARY` / `BLOB` stay `Buffer`, shown as hex + size.
+- Editing always uses parameterized statements; identifiers go through `quoteIdent`.
+
+## 5. Testing
+
+- `node --test test/*.test.js` for everything pure: splitter, completion context, DML generation, DDL generation,
+  exporters, dialect type mapping.
+- Integration suites (`test/it/*.test.js`) against Docker `mysql:8.4` and `mariadb:10.11`, started by the suite and
+  skipped when Docker is missing. They cover metadata loading, round-trips of editing and type correctness (a fixture
+  table with every MySQL type and its edge values: max unsigned BIGINT, zero dates, utf8mb4 emoji, NULL vs `'NULL'`).
+- Webviews: manual check in a throwaway profile (`code --user-data-dir <tmp> --extensions-dir <tmp>`), as in
+  git4code. Grid performance is checked against a 100 000-row fixture.
+
+## 6. Milestones
+
+Times are rough, assuming Claude writes the code and the user tests between milestones.
+
+| # | Content | Done when |
+|---|---|---|
+| M1 | Connections (SSL, SecretStorage, test, Database Client import), explorer tree, console with splitter, read-only result grid, cancel, history | can query a MySQL dev server every day |
+| M2 | Virtual grid hardening, sort/WHERE filter, record view, value editor, copy formats, multiple result tabs, auto-limit, transactions | can replace Database Client for reading |
+| M3 | Table editor with pending changes + submit preview, safety features (read-only, production, DML without WHERE) | can edit data safely |
+| M4 | Completion with alias resolution, hover, Go to Definition, formatter | writing SQL is faster than in Database Client |
+| M5 | Show DDL, table designer, ER diagram with virtual relations, SVG/PNG export | – |
+| M6 | Export/import (CSV, JSON, SQL, dump, CSV import, run SQL file), SSH tunnel, IntelliJ dataSources import | feature parity with the "daily driver" level → v1.0.0 |
+| M7 | PostgreSQL dialect (after v1) | – |
+
+## 7. Decisions
+
+1. **Publishing:** public on the VS Code Marketplace and Open VSX as `mika-techs.db4code`, like git4code, but only
+   once v1 is finished. Until then it is installed locally from `.vsix` files and there is no release workflow.
+2. **Name:** `db4code`.
+3. **Results:** in the bottom panel, like IntelliJ, not in editor tabs.
+4. **No XLSX export.**
+5. **PostgreSQL:** yes, after v1. The dialect interface is enforced strictly from M1 on (section 4.3).
+6. **Public key retrieval:** mysql2's `allowPublicKeyRetrieval` is set only when the connection is not encrypted
+   (`disabled`, or `preferred` falling back to plain). Without it, `caching_sha2_password` (the MySQL 8 default)
+   cannot log in without TLS; with TLS it is not needed.
+7. **One connection per console:** each console has its own server connection, so the current schema and an open
+   transaction belong to that console. Each live connection also keeps one metadata connection (explorer,
+   completion) and one control connection for `KILL QUERY`.
+8. **Console files:** new consoles are `.sql` files in the extension's global storage
+   (`consoles/<connection>-<id>/console[_N].sql`). Bindings of files to connection and schema live in `globalState`.
+9. **SSH in the dialog:** the connection model has the SSH fields from M1 on; the dialog and the tunnel come in M6.
+10. **Empty passwords:** SecretStorage reads an empty string back as "nothing stored", so a saved empty password is
+    stored as a marker and read back as `''`.
