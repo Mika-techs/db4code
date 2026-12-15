@@ -20,6 +20,7 @@ const { BlobStore } = require('./values');
 const { describeValue, hexDump } = require('./value-content');
 const { FORMATS, formatCopy } = require('./copy-formats');
 const { findParams, paramNames, substitute } = require('./params');
+const { openTableEditor, activeTableEditor, tableEditorsOf, VIEW_TYPE: TABLE_VIEW } = require('./table-editor');
 
 const BINDINGS_KEY = 'db4code.bindings';
 const PARAMS_KEY = 'db4code.paramValues';
@@ -35,6 +36,7 @@ function config() {
     const c = vscode.workspace.getConfiguration('db4code');
     return {
         resultLimit: c.get('resultLimit', 500),
+        pageSize: Math.max(1, c.get('pageSize', 500)),
         confirmDmlWithoutWhere: c.get('confirmDmlWithoutWhere', true),
         historyMax: c.get('history.maxEntries', 5000),
         log: c.get('log', 'statements'),
@@ -70,6 +72,8 @@ function workspaceFile() {
 class Extension {
     constructor(context) {
         this.context = context;
+        this.extensionUri = context.extensionUri;
+        this.config = config;
         this.output = vscode.window.createOutputChannel('DB4Code');
         this.wsFile = workspaceFile();
         this.store = new ConnectionStore(context.globalState, context.secrets, this.wsFile);
@@ -544,10 +548,10 @@ class Extension {
         }
     }
 
-    /** Formats cells the webview selected and puts them on the clipboard. */
-    async copyAs(msg) {
+    /** Formats cells a webview selected and puts them on the clipboard through that webview. */
+    async copyAs(msg, target = this.results) {
         const r = msg.resultId ? this.results.store.get(msg.resultId) : null;
-        const def = r && r.spec ? this.store.get(r.spec.connectionId) : null;
+        const def = target.def || (r && r.spec ? this.store.get(r.spec.connectionId) : null);
         const dialect = getDialect(def ? def.dialect : undefined);
         // bytes: the webview only has a preview, the host has the full value (while it is in memory)
         const rows = msg.rows.map(row => row.map(c => {
@@ -558,7 +562,7 @@ class Extension {
             return c;
         }));
         const text = formatCopy(msg.format, msg.columns, rows, dialect);
-        await this.copyThroughWebview(text);
+        await this.copyThroughWebview(text, target);
         const n = rows.length;
         vscode.window.setStatusBarMessage(`Copied ${n} row${n === 1 ? '' : 's'} as ${FORMATS[msg.format]}.`, 3000);
     }
@@ -568,13 +572,13 @@ class Extension {
      * editor); `vscode.env.clipboard` did not reach the system clipboard on Wayland. Falls back to it when the
      * webview does not answer.
      */
-    async copyThroughWebview(text) {
+    async copyThroughWebview(text, target = this.results) {
         const requestId = String(++this.copyRequests);
         const ready = new Promise(resolve => {
             this.copyWaiters.set('ready:' + requestId, resolve);
             setTimeout(() => resolve(false), 1000);
         });
-        this.results.request({ type: 'copyText', text, requestId });
+        target.request({ type: 'copyText', text, requestId });
         const copied = new Promise(resolve => {
             this.copyWaiters.set('copied', resolve);
             setTimeout(() => resolve(false), 1000);
@@ -590,11 +594,30 @@ class Extension {
         }
     }
 
-    /** Opens a cell value: text and JSON in a read-only editor, bytes as an image, a hex dump or a file. */
-    async openValue(cell, column, row) {
+    /** A webview answered a copy request (`copyReady`) or filled the clipboard (`copied`). */
+    copyAnswered(msg) {
+        const key = msg.type === 'copied' ? 'copied' : 'ready:' + msg.requestId;
+        const resolve = this.copyWaiters.get(key);
+        if (resolve) {
+            resolve(true);
+        } else if (msg.type === 'copied') {
+            vscode.window.setStatusBarMessage('Copied.', 2000);
+        }
+    }
+
+    /**
+     * Opens a cell value: text and JSON in a read-only editor, bytes as an image, a hex dump or a file. `onLoad`
+     * (table editor) adds "Load from File…" for NULL and byte values.
+     */
+    async openValue(cell, column, row, onLoad) {
         const v = describeValue(cell, column, row);
+        const load = onLoad ? [{ label: 'Load from File…', id: 'load' }] : [];
         if (v.kind === 'null') {
-            vscode.window.setStatusBarMessage('The value is NULL.', 3000);
+            if (!onLoad) {
+                vscode.window.setStatusBarMessage('The value is NULL.', 3000);
+            } else if (await vscode.window.showQuickPick(load, { placeHolder: 'The value is NULL' })) {
+                await onLoad();
+            }
             return;
         }
         if (v.kind === 'text') {
@@ -602,21 +625,25 @@ class Extension {
             return;
         }
         const buf = v.ref ? this.blobs.get(v.ref) : null;
-        if (!buf) {
+        if (!buf && !onLoad) {
             vscode.window.showWarningMessage('The full value is no longer in memory. Run the statement again.');
             return;
         }
-        const items = [
+        const items = buf ? [
             ...(v.mime ? [{ label: 'Open Image', id: 'image' }] : []),
             { label: 'Save to File…', id: 'save' },
             { label: 'Open as Hex', id: 'hex' },
             { label: 'Open as Text (UTF-8)', id: 'text' },
-        ];
-        const pick = await vscode.window.showQuickPick(items, { placeHolder: `${v.name} (${buf.length} bytes)` });
+            ...load,
+        ] : load;
+        const pick = await vscode.window.showQuickPick(items,
+            { placeHolder: `${v.name} (${buf ? buf.length : v.size} bytes)` });
         if (!pick) {
             return;
         }
-        if (pick.id === 'hex') {
+        if (pick.id === 'load') {
+            await onLoad();
+        } else if (pick.id === 'hex') {
             await this.showValueText(v.name + '.hex', hexDump(buf), 'plaintext');
         } else if (pick.id === 'text') {
             await this.showValueText(v.name + '.txt', buf.toString('utf8'), 'plaintext');
@@ -664,13 +691,7 @@ class Extension {
         if (msg.type === 'cancel') {
             await this.cancel();
         } else if (msg.type === 'copyReady' || msg.type === 'copied') {
-            const key = msg.type === 'copied' ? 'copied' : 'ready:' + msg.requestId;
-            const resolve = this.copyWaiters.get(key);
-            if (resolve) {
-                resolve(true);
-            } else if (msg.type === 'copied') {
-                vscode.window.setStatusBarMessage('Copied.', 2000);
-            }
+            this.copyAnswered(msg);
         } else if (msg.type === 'reveal') {
             const r = msg.resultId ? this.results.store.get(msg.resultId) : null;
             const uri = (r && r.spec && r.spec.uri) || msg.uri || (this.lastRunUri && this.lastRunUri.toString());
@@ -927,6 +948,10 @@ class Extension {
         if (go !== 'Delete') {
             return;
         }
+        for (const ed of tableEditorsOf(def.id)) {
+            ed.pending = []; // the connection is going away; nothing to submit to
+            ed.panel.dispose();
+        }
         await this.dropLive(def.id);
         await this.store.remove(def.id);
         await this.connectionsChanged();
@@ -1088,13 +1113,36 @@ class Extension {
             return e && this.chooseBinding(e.document.uri);
         });
         reg('db4code.showHistory', () => this.showHistory());
-        reg('db4code.results.copy', () => this.results.request({ type: 'menu', action: 'copyAs', format: 'tsv' }));
+        // context menu commands get the webview's context; a table editor's grid acts on that editor
+        const menuTarget = arg => {
+            const ed = activeTableEditor();
+            if (arg && arg.webview) {
+                return arg.webview === TABLE_VIEW ? ed : this.results;
+            }
+            return ed || this.results;
+        };
+        const menu = (arg, msg) => {
+            const target = menuTarget(arg);
+            if (target) {
+                target.request({ type: 'menu', ...msg });
+            }
+        };
+        reg('db4code.results.copy', arg => menu(arg, { action: 'copyAs', format: 'tsv' }));
         for (const format of Object.keys(FORMATS)) {
-            reg(`db4code.results.copyAs.${format}`,
-                () => this.results.request({ type: 'menu', action: 'copyAs', format }));
+            reg(`db4code.results.copyAs.${format}`, arg => menu(arg, { action: 'copyAs', format }));
         }
-        reg('db4code.results.openValue', () => this.results.request({ type: 'menu', action: 'openValue' }));
+        reg('db4code.results.openValue', arg => menu(arg, { action: 'openValue' }));
         reg('db4code.results.recordView', () => this.results.request({ type: 'menu', action: 'recordView' }));
+        for (const action of ['editCell', 'addRow', 'cloneRow', 'deleteRows', 'setNull', 'setDefault', 'loadFile',
+            'revertSelected', 'submit']) {
+            reg(`db4code.table.${action}`, () => {
+                const ed = activeTableEditor();
+                if (ed) {
+                    ed.request({ type: 'menu', action });
+                }
+            });
+        }
+        reg('db4code.openTable', node => openTableEditor(this, this.defOf(node), node.schema, node.name, node.kind));
         reg('db4code.showOutput', () => this.output.show());
 
         c.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(DDL_SCHEME, {

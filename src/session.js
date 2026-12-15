@@ -176,6 +176,23 @@ class Session extends EventEmitter {
         return c;
     }
 
+    /**
+     * Runs one data-changing statement on the console's connection; with values as a prepared statement.
+     * @returns {Promise<{affectedRows: number, insertId: string|null}>}
+     */
+    async change(key, sql, values) {
+        const c = await this.consoleConnection(key);
+        if (c.running) {
+            throw new Error('A statement is still running on this connection.');
+        }
+        c.running = true;
+        try {
+            return await c.conn.change(sql, values);
+        } finally {
+            c.running = false;
+        }
+    }
+
     // ------------------------------------------------------------ transactions
 
     /** `{ manual, pending, open }` of a console: open means a transaction may hold uncommitted changes. */

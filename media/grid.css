@@ -132,3 +132,25 @@
 .grid-sort.on {
     color: var(--vscode-textLink-foreground, #3794ff);
 }
+
+.grid-editor {
+    position: absolute;
+    z-index: 1;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0 5px;
+    min-height: 22px;
+    line-height: 21px;
+    resize: none;
+    overflow: auto;
+    white-space: pre;
+    font-family: inherit;
+    font-size: inherit;
+    border-radius: 0;
+    border: 1px solid var(--vscode-focusBorder, #007fd4);
+    outline: none;
+}
+
+.grid-editor:focus {
+    outline: none;
+}

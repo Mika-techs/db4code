@@ -90,9 +90,9 @@ function formatCopy(format, columns, rows, dialect) {
             const target = tables.length === 1
                 ? dialect.qualify(schemas.length === 1 ? schemas[0] : null, tables[0])
                 : dialect.quoteIdent('my_table');
-            const cols = columns.map(c => dialect.quoteIdent(c.name)).join(', ');
-            return rows.map(r => `INSERT INTO ${target} (${cols}) VALUES (` +
-                r.map((c, i) => dialect.sqlLiteral(c, columns[i].numeric)).join(', ') + ');').join('\n');
+            const names = columns.map(c => c.name);
+            return rows.map(r => dialect.insertLiteral(target, names,
+                r.map((c, i) => dialect.sqlLiteral(c, columns[i].numeric))) + ';').join('\n');
         }
         case 'sql-in': {
             checkBytes(rows);

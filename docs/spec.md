@@ -138,6 +138,7 @@ Each area lists what it must do and the **acceptance** check for "done".
 - `UPDATE … WHERE <pk> = ?` uses parameters, never values built into the SQL string. Afterwards it checks
   `affectedRows === 1` and rolls back the whole submit otherwise.
 - Edits respect the column type: no saving text into a number column, and JSON is checked before submit.
+- Closing a table editor with pending changes asks Submit / Discard (decision 27).
 - **Acceptance:** editing, inserting and deleting on a table with a composite PK works; a table without a key cannot
   be edited; a submit where one row was deleted in the meantime rolls back and says which row.
 
@@ -266,6 +267,10 @@ Node so the tests can load it.
     showCreate(session, kind, schema, name),
     killQuery(control, connectionId),
     limitClause(sql, n), isReadOnlyStatement(tokens),
+    // table editor (M3)
+    editKind(column), checkValue(column, text), paramValue(column, text),
+    insertRow / updateRow / deleteRow(schema, table, …) -> { sql, values }, previewSql(sql, values),
+    beginStatement(), commitStatement(), rollbackStatement(),
     keywords, functions, typeMapping
 }
 ```
@@ -328,7 +333,7 @@ Times are rough, assuming Claude writes the code and the user tests between mile
 | M2 | Virtual grid hardening, sort/WHERE filter, record view, value editor, copy formats, multiple result tabs, auto-limit, transactions, `:name` / `?` parameters | can replace Database Client for reading |
 | M3 | Table editor with pending changes + submit preview, safety features (read-only, production, DML without WHERE) | can edit data safely |
 | M4 | Completion with alias resolution, hover, Go to Definition, formatter | writing SQL is faster than in Database Client |
-| M5 | Show DDL, table designer, ER diagram with virtual relations, SVG/PNG export | – |
+| M5 | Show DDL, table designer, Truncate / Drop in the explorer, ER diagram with virtual relations, SVG/PNG export | – |
 | M6 | Export/import (CSV, JSON, SQL, dump, CSV import, run SQL file), SSH tunnel, IntelliJ dataSources import | feature parity with the "daily driver" level → v1.0.0 |
 | M7 | PostgreSQL dialect (after v1) | – |
 
@@ -373,7 +378,7 @@ Times are rough, assuming Claude writes the code and the user tests between mile
     (`db4code-value:`), JSON indented by a formatter that never parses numbers. Bytes offer Open Image (written to
     global storage and opened in VS Code's image preview), Save to File…, Open as Hex and Open as Text. Full byte
     values stay on the host (up to 64 MB in total, oldest first out); the webview gets a 32-byte preview. Loading a
-    value from a file is editing and comes with M3.
+    value from a file is editing and came with M3 (decision 28).
 17. **Copy As** (context menu): TSV, TSV with header, CSV, JSON, Markdown, SQL `INSERT`s, SQL `IN` list. The host
     formats; SQL literals and names come from the dialect. Numbers stay exact text, also in JSON.
 18. **Transactions** are per console. Manual mode runs `SET autocommit = 0` on that console's connection; the
@@ -388,3 +393,41 @@ Times are rough, assuming Claude writes the code and the user tests between mile
     does): Ctrl+C fills it directly; "Copy As" formats on the host, hands the text to the webview and runs
     `editor.action.clipboardCopyAction`, which fires that event. `vscode.env.clipboard.writeText` from the extension
     host did not reach the system clipboard on Wayland (2026-12-15) and is only the fallback.
+21. **Table editor (M3)** is an editor tab (webview panel), one per table: Open Table on an open table shows its tab.
+    Each tab has its own server connection, so loading and submitting never wait for a console. Paging works like
+    results: `db4code.pageSize` rows, then Fetch more; sort and WHERE run on the server. The query names the columns
+    from the metadata, so sort positions and edited columns always match. Pending changes live in the webview,
+    which mirrors them to the host for decision 27. Reloading, sorting or filtering over pending changes asks first.
+22. **Row identity:** the primary key, else the shortest unique key whose columns are all NOT NULL (keys over
+    expressions do not count). Without one, and for views and read-only connections, the editor is read-only with a
+    banner saying why. Generated and spatial columns cannot be edited; auto-increment and generated columns start as
+    `<default>` in new and cloned rows.
+23. **Submit** runs deletes first (a new row may reuse a deleted key), then updates, then inserts, all between
+    `START TRANSACTION` and `COMMIT` on the editor's connection. Values go as server-side prepared statements
+    (mysql2 `execute`, released after each statement), never into the SQL text, and never into the log. Each
+    statement must report exactly one affected row; mysql2 sets `CLIENT_FOUND_ROWS`, so an UPDATE to the same value
+    still counts as one. Anything else, or an error, rolls back the whole submit; the message names the row with its
+    key values and the grid selects it, and the pending changes stay. After a successful submit the editor reloads
+    as many rows as it had.
+24. **Submit preview** is a modal dialog in the webview, not a VS Code message box (long statement lists need a
+    scrolling text). It shows every statement with its values written in for reading, plus Copy SQL. On a production
+    connection it says so and focuses Cancel; the preview is that connection's confirmation, there is no second
+    modal. `Ctrl+Enter` in the dialog submits, Escape cancels.
+25. **Value checks** are done by the dialect on the host before the preview, from the column type: whole numbers
+    with their range (checked as BigInt, never as a JavaScript number), DECIMAL digits, floats, dates and times in
+    the server's format, JSON (parsed only to check; the text is sent), ENUM / SET members, CHAR / VARCHAR length.
+    The server still has the last word. BIT values are typed as a number, `b'0101'` or `0x1f` and sent as bytes.
+    Text cells take what is typed (an empty cell is `''`); NULL and DEFAULT are separate actions.
+26. **Table editor keys** follow IntelliJ where VS Code lets them through: double-click, `F2`, `Enter` or typing
+    edits (Enter / Tab / Escape close the cell editor, Shift+Enter adds a line break), `Shift+Enter` opens the value,
+    `Delete` marks the selected rows (again: unmarks), `Alt+Insert` adds a row, `Ctrl+D` clones, `Ctrl+Alt+N` /
+    `Ctrl+Alt+D` set NULL / DEFAULT, `Ctrl+Alt+Z` reverts the selection, `Ctrl+Enter` submits. Reload is a button
+    only: `F5` and `Ctrl+R` are VS Code's own keys and reach VS Code from a webview (decision 15). Pasted TSV fills
+    cells from the cursor; one pasted value fills the whole selection.
+27. **Closing a table editor with pending changes:** VS Code cannot stop a tab from closing, so it asks right after
+    (Submit / Discard; no answer discards), as with transactions (decision 18). Submit then runs without the
+    preview, after the same value checks.
+28. **Load from File…** (context menu, or the value picker of a BLOB / NULL cell) loads bytes into binary columns
+    and UTF-8 text into other columns, up to 64 MB. Loaded bytes stay in the editor (not the BlobStore, which may
+    drop old values) until submit or reload. Byte keys and unchanged byte values are resolved from the preview when
+    it is complete, else from the BlobStore.

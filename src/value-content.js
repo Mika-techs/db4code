@@ -31,10 +31,10 @@ function describeValue(cell, column, row) {
             name: `${base}.${IMAGE_EXT[cell.mime] || 'bin'}`,
         };
     }
-    if (column.type === 'JSON' || looksLikeJson(cell)) {
+    if (/^json$/i.test(column.type) || looksLikeJson(cell)) {
         const text = formatJson(cell);
         // only call it JSON when it really parsed as JSON (formatJson returns bad input unchanged)
-        if (text !== cell || column.type === 'JSON') {
+        if (text !== cell || /^json$/i.test(column.type)) {
             return { kind: 'text', text, language: 'json', name: `${base}.json` };
         }
     }

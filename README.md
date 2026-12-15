@@ -2,7 +2,7 @@
 
 A MySQL / MariaDB database tool window for VS Code, modeled on the Database tool window of JetBrains IDEs.
 
-**Status: in development (milestone M1).** Not published yet; install from a local `.vsix`.
+**Status: in development (milestone M3).** Not published yet; install from a local `.vsix`.
 
 ## What works
 
@@ -29,6 +29,12 @@ A MySQL / MariaDB database tool window for VS Code, modeled on the Database tool
   - **Record** shows one row vertically. Double-click or `Shift+Enter` opens a value: text, indented JSON, images,
     hex, or save to a file.
   - Right-click: **Copy As** TSV, CSV, JSON, Markdown, SQL `INSERT`s or SQL `IN` list.
+- **Table editor**: **Open Table** (explorer context menu or the table icon) shows a table's rows in an editor tab.
+  Double-click, `F2`, `Enter` or typing edits a cell; `Ctrl+Alt+N` / `Ctrl+Alt+D` set NULL / DEFAULT; `Alt+Insert`
+  adds a row, `Ctrl+D` clones one, `Delete` marks rows for deletion, `Ctrl+Alt+Z` reverts the selection; pasted TSV
+  fills cells. **Submit** (`Ctrl+Enter`) previews the statements and runs them in one transaction with parameters.
+  Rows are found again by the primary key (or a NOT NULL unique key); if one is gone, nothing is saved. BLOB and text
+  values can be loaded from a file.
 - **Transactions** per console: `Tx: Auto` / `Tx: Manual` in the status bar, **Commit** (with the number of pending
   statements) and **Rollback**.
 - **Parameters**: `:name` and `?` in a statement ask for their values (as SQL: `42`, `'text'`, `NULL`).
@@ -43,6 +49,7 @@ The full plan is in `docs/spec.md` in the source repository.
 | Setting | Default | |
 |---|---|---|
 | `db4code.resultLimit` | 500 | `LIMIT` added to console SELECTs without one; 0 turns it off |
+| `db4code.pageSize` | 500 | rows per page in the table editor |
 | `db4code.confirmDmlWithoutWhere` | true | ask before `UPDATE` / `DELETE` without `WHERE` |
 | `db4code.history.maxEntries` | 5000 | |
 | `db4code.log` | `statements` | output channel: `off` / `statements` / `all` |

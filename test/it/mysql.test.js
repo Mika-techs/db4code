@@ -8,6 +8,7 @@ const { MetadataCache } = require('../../src/metadata');
 const { split } = require('../../src/splitter');
 const { normalize } = require('../../src/connections');
 const { runStatements, fetchPage } = require('../../src/runner');
+const { rowIdentity, planChanges, submitPlan } = require('../../src/editing');
 const { dockerAvailable, start, SERVERS, PASSWORD } = require('./docker');
 
 const hasDocker = dockerAvailable();
@@ -200,6 +201,77 @@ for (const server of SERVERS) {
             await run('DELETE FROM fx.parent WHERE a >= 100');
             assert.strictEqual(await count('other'), '0');
             assert.strictEqual(session.txState('tx').pending, 0);
+        });
+
+        await t.test('table editor changes run in one transaction and roll back on a missing row', async () => {
+            const exec = sql => session.change('setup', sql);
+            await exec('CREATE TABLE fx.ed (a INT, b VARCHAR(10), v DECIMAL(30,10), bits BIT(10), blb BLOB, ' +
+                'js JSON, g INT AS (a * 2) VIRTUAL, ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (a, b))');
+            await exec("INSERT INTO fx.ed (a, b, v) VALUES (1, 'x', 1.5), (2, 'y', 2.5), (3, 'z', 3.5)");
+            await exec('CREATE TABLE fx.nokey (x INT)');
+            await exec('CREATE TABLE fx.uk (id INT NOT NULL, u INT, UNIQUE KEY uq_u (u), UNIQUE KEY uq_id (id))');
+            const meta = new MetadataCache(dialect, () => session.metaDb());
+            const identity = async table => rowIdentity(await meta.forTable('fx', table, 'columns'),
+                await meta.forTable('fx', table, 'indexes'));
+            assert.deepStrictEqual((await identity('ed')).columns, ['a', 'b']);
+            assert.strictEqual(await identity('nokey'), null);
+            assert.deepStrictEqual((await identity('uk')).columns, ['id']);
+            const metaCols = await meta.forTable('fx', 'ed', 'columns');
+            assert.deepStrictEqual(metaCols.filter(c => c.generated).map(c => c.name), ['g']);
+            const columns = metaCols.map(c => ({ ...c, editKind: dialect.editKind(c) }));
+            const plan = changes => planChanges({ dialect, schema: 'fx', table: 'ed', columns, key: ['a', 'b'],
+                changes, resolveBytes: cell => Buffer.from(cell.hex, 'hex') });
+            const read = async () => {
+                const rows = [];
+                await session.run('read', 'SELECT a, b, v, bits, blb, js FROM fx.ed ORDER BY a',
+                    { onColumns() {}, onRows: r => rows.push(...r) });
+                return rows;
+            };
+            const logged = [];
+            const submit = changes => {
+                const p = plan(changes);
+                assert.deepStrictEqual(p.errors, []);
+                return submitPlan({ session, key: 'editor', statements: p.statements,
+                    logSql: sql => logged.push(sql) });
+            };
+
+            const big = '12345678901234567890.1234567890';
+            const ok = await submit([
+                { kind: 'update', rowId: 1, row: 1, key: { a: '1', b: 'x' },
+                    values: { v: big, bits: "b'1000000001'", blb: { bin: true, size: 3, hex: '00ff10' },
+                        js: '{"k": 12345678901234567890}' } },
+                // same value again: still one matched row (mysql2 sets CLIENT_FOUND_ROWS)
+                { kind: 'update', rowId: 3, row: 3, key: { a: '3', b: 'z' }, values: { v: '3.5' } },
+                { kind: 'delete', rowId: 2, row: 2, key: { a: '2', b: 'y' } },
+                { kind: 'insert', rowId: 4, row: 4, values: { a: '2', b: 'y', v: { def: true }, js: null } },
+            ]);
+            assert.deepStrictEqual(ok, { ok: true, count: 4 });
+            let rows = await read();
+            assert.deepStrictEqual(rows.map(r => r.slice(0, 3)), [['1', 'x', big], ['2', 'y', null],
+                ['3', 'z', '3.5000000000']]);
+            assert.deepStrictEqual(rows[0][3], Buffer.from([0x02, 0x01]));
+            assert.deepStrictEqual(rows[0][4], Buffer.from([0x00, 0xff, 0x10]));
+            assert.match(rows[0][5], /12345678901234567890/);
+            assert.ok(logged.length && logged.every(l => !l.includes(big)), 'values stay out of the log');
+
+            // row (9, 'q') does not exist: the first update must be rolled back too
+            const conflict = await submit([
+                { kind: 'update', rowId: 1, row: 1, key: { a: '1', b: 'x' }, values: { v: '7' } },
+                { kind: 'update', rowId: 5, row: 2, key: { a: '9', b: 'q' }, values: { v: '8' } },
+            ]);
+            assert.strictEqual(conflict.ok, false);
+            assert.strictEqual(conflict.rowId, 5);
+            assert.match(conflict.message, /^Row 2 \(a = 9, b = q\) was not found/);
+            rows = await read();
+            assert.strictEqual(rows[0][2], big);
+
+            const dup = await submit([
+                { kind: 'delete', rowId: 3, row: 3, key: { a: '3', b: 'z' } },
+                { kind: 'insert', rowId: 6, row: 4, values: { a: '1', b: 'x' } },
+            ]);
+            assert.strictEqual(dup.ok, false);
+            assert.match(dup.message, /^New row 4: .*Duplicate entry/);
+            assert.strictEqual((await read()).length, 3);
         });
 
         await t.test('results page, sort by position and filter on the server', async () => {

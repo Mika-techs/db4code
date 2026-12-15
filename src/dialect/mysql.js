@@ -234,6 +234,37 @@ class MysqlConnection {
         });
     }
 
+    /**
+     * Runs one data-changing statement. With values it is a server-side prepared statement (released afterwards), so
+     * values never become part of the SQL text. Resolves to `{ affectedRows, insertId }`.
+     */
+    change(sql, values) {
+        return new Promise((resolve, reject) => {
+            const done = (err, res) => {
+                if (values && values.length) {
+                    try {
+                        this.raw.unprepare(sql);
+                    } catch {
+                        // the connection is gone; nothing to release
+                    }
+                }
+                if (err) {
+                    reject(err);
+                } else {
+                    resolve({
+                        affectedRows: res && res.affectedRows != null ? res.affectedRows : 0,
+                        insertId: res && res.insertId != null ? String(res.insertId) : null,
+                    });
+                }
+            };
+            if (values && values.length) {
+                this.raw.execute({ sql, values }, done);
+            } else {
+                this.raw.query({ sql }, done);
+            }
+        });
+    }
+
     close() {
         if (this.closed) {
             return Promise.resolve();
@@ -404,6 +435,9 @@ async function listColumns(db, schema) {
             ? null : String(x.defaultValue),
         key: { PRI: 'primary', UNI: 'unique', MUL: 'index' }[x.columnKey] || '',
         extra: x.extra || '',
+        // MySQL marks expression defaults DEFAULT_GENERATED; generated columns are VIRTUAL / STORED (PERSISTENT)
+        generated: /\b(VIRTUAL|STORED|PERSISTENT)\b/i.test(x.extra || ''),
+        autoIncrement: /auto_increment/i.test(x.extra || ''),
         comment: x.comment || '',
     }));
 }
@@ -752,6 +786,245 @@ function selectFrom(schema, table, columns) {
     return `SELECT ${cols}\nFROM ${qualify(schema, table)}`;
 }
 
+// ---------------------------------------------------------------- editing table data
+
+const INT_BITS = { tinyint: 8, smallint: 16, mediumint: 24, int: 32, integer: 32, bigint: 64 };
+const BYTE_TYPES = new Set(['binary', 'varbinary', 'tinyblob', 'blob', 'mediumblob', 'longblob']);
+const SPATIAL_TYPES = new Set(['geometry', 'point', 'linestring', 'polygon', 'multipoint', 'multilinestring',
+    'multipolygon', 'geometrycollection', 'geomcollection']);
+const TEXT_LENGTH_TYPES = new Set(['char', 'varchar']);
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DATETIME_RE = /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?)?$/;
+const TIME_RE = /^-?\d{1,3}:\d{2}(:\d{2}(\.\d{1,6})?)?$/;
+
+/** `{ base, args, unsigned }` of a COLUMN_TYPE such as `decimal(10,2) unsigned` or `enum('a','b')`. */
+function parseColumnType(columnType) {
+    const t = String(columnType || '').trim();
+    const m = /^([a-z]+)\s*(?:\((.*)\))?(.*)$/is.exec(t);
+    if (!m) {
+        return { base: t.toLowerCase(), args: '', unsigned: false };
+    }
+    return { base: m[1].toLowerCase(), args: m[2] || '', unsigned: /\bunsigned\b/i.test(m[3] || '') };
+}
+
+/** Members of an `enum(…)` or `set(…)` type, or null. */
+function enumValues(columnType) {
+    const { base, args } = parseColumnType(columnType);
+    if (base !== 'enum' && base !== 'set') {
+        return null;
+    }
+    const out = [];
+    const re = /'((?:[^'\\]|''|\\.)*)'/g;
+    let m;
+    while ((m = re.exec(args))) {
+        out.push(m[1].replace(/''/g, "'").replace(/\\(.)/g, '$1'));
+    }
+    return out;
+}
+
+/**
+ * How the table editor may edit a column: 'text', 'json', 'enum', 'bits' (BIT typed as a number), 'bytes' (loaded
+ * from a file), or 'none' (generated and spatial columns).
+ * @param {{type: string, generated?: boolean}} col  a column from listColumns
+ */
+function editKind(col) {
+    if (col.generated) {
+        return 'none';
+    }
+    const { base } = parseColumnType(col.type);
+    if (SPATIAL_TYPES.has(base)) {
+        return 'none';
+    }
+    if (base === 'bit') {
+        return 'bits';
+    }
+    if (BYTE_TYPES.has(base)) {
+        return 'bytes';
+    }
+    if (base === 'json') {
+        return 'json';
+    }
+    if (base === 'enum') {
+        return 'enum';
+    }
+    return 'text';
+}
+
+function bitWidth(columnType) {
+    const n = Number(parseColumnType(columnType).args || 1);
+    return Number.isInteger(n) && n > 0 ? n : 1;
+}
+
+/** BIT input as written by the user (`b'101'`, `0b101`, `0x1f` or decimal digits) → BigInt, or null. */
+function parseBits(text) {
+    const s = text.trim();
+    let m;
+    if ((m = /^b'([01]*)'$/i.exec(s)) || (m = /^0b([01]+)$/.exec(s))) {
+        return m[1] ? BigInt('0b' + m[1]) : 0n;
+    }
+    if ((m = /^x'([0-9a-f]*)'$/i.exec(s)) || (m = /^0x([0-9a-f]+)$/i.exec(s))) {
+        return m[1] ? BigInt('0x' + m[1]) : 0n;
+    }
+    return /^\d+$/.test(s) ? BigInt(s) : null;
+}
+
+/**
+ * Why `text` cannot go into the column, or null when it can (as far as the client can tell; the server has the
+ * last word). Numbers are checked as text, never through a JavaScript number.
+ */
+function checkValue(col, text) {
+    const { base, args, unsigned } = parseColumnType(col.type);
+    if (INT_BITS[base]) {
+        if (!/^[+-]?\d+$/.test(text.trim())) {
+            return 'Not a whole number.';
+        }
+        const v = BigInt(text.trim());
+        const bits = BigInt(INT_BITS[base]);
+        const min = unsigned ? 0n : -(1n << (bits - 1n));
+        const max = unsigned ? (1n << bits) - 1n : (1n << (bits - 1n)) - 1n;
+        return v < min || v > max ? `Out of range for ${col.type} (${min} … ${max}).` : null;
+    }
+    if (base === 'decimal' || base === 'numeric' || base === 'dec' || base === 'fixed') {
+        const m = /^[+-]?(\d*)(?:\.(\d*))?$/.exec(text.trim());
+        if (!m || (!m[1] && !m[2])) {
+            return 'Not a decimal number.';
+        }
+        if (unsigned && text.trim().startsWith('-') && /[1-9]/.test(text)) {
+            return 'Negative numbers do not fit an unsigned column.';
+        }
+        const [p, sc] = args.split(',').map(x => Number(x.trim()));
+        const precision = Number.isInteger(p) ? p : 10;
+        const scale = Number.isInteger(sc) ? sc : 0;
+        const intDigits = m[1].replace(/^0+/, '').length;
+        return intDigits > precision - scale
+            ? `Too many digits before the decimal point for ${col.type}.` : null;
+    }
+    if (base === 'float' || base === 'double' || base === 'real') {
+        return /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text.trim()) ? null : 'Not a number.';
+    }
+    if (base === 'year') {
+        return /^\d{1,4}$/.test(text.trim()) ? null : 'Not a year.';
+    }
+    if (base === 'date') {
+        return DATE_RE.test(text.trim()) ? null : 'Not a date (YYYY-MM-DD).';
+    }
+    if (base === 'datetime' || base === 'timestamp') {
+        return DATETIME_RE.test(text.trim()) ? null : 'Not a date and time (YYYY-MM-DD hh:mm:ss).';
+    }
+    if (base === 'time') {
+        return TIME_RE.test(text.trim()) ? null : 'Not a time (hh:mm:ss).';
+    }
+    if (base === 'bit') {
+        const v = parseBits(text);
+        if (v === null) {
+            return "Not a bit value (a number, b'0101' or 0x1f).";
+        }
+        return v >= 1n << BigInt(bitWidth(col.type)) ? `Too large for ${col.type}.` : null;
+    }
+    if (base === 'json') {
+        try {
+            JSON.parse(text);
+            return null;
+        } catch (err) {
+            return `Not valid JSON: ${err.message}`;
+        }
+    }
+    if (base === 'enum') {
+        return enumValues(col.type).includes(text) ? null : `Not one of ${args}.`;
+    }
+    if (base === 'set') {
+        const members = enumValues(col.type);
+        const bad = text === '' ? [] : text.split(',').filter(x => !members.includes(x));
+        return bad.length ? `Not in the set: ${bad.join(', ')}.` : null;
+    }
+    if (TEXT_LENGTH_TYPES.has(base)) {
+        const n = Number(args);
+        return Number.isInteger(n) && [...text].length > n ? `Longer than ${n} characters.` : null;
+    }
+    return null;
+}
+
+/** Value handed to the driver for text typed into a column: the text itself, or bytes for BIT. */
+function paramValue(col, text) {
+    if (parseColumnType(col.type).base !== 'bit') {
+        return text;
+    }
+    const bytes = Math.ceil(bitWidth(col.type) / 8);
+    const hex = parseBits(text).toString(16).padStart(bytes * 2, '0');
+    return Buffer.from(hex, 'hex');
+}
+
+function placeholders(n) {
+    return new Array(n).fill('?').join(', ');
+}
+
+function keyCondition(key) {
+    return key.map(k => quoteIdent(k.column) + ' = ?').join(' AND ');
+}
+
+/**
+ * Parameterized statements for the table editor. `set` items with `isDefault` become `= DEFAULT` (UPDATE) or are left
+ * out (INSERT). Values are strings, null or Buffers and never become part of the SQL text.
+ * @returns {{sql: string, values: Array}}
+ */
+function insertRow(schema, table, set) {
+    const cols = set.filter(s => !s.isDefault);
+    if (!cols.length) {
+        return { sql: `INSERT INTO ${qualify(schema, table)} () VALUES ()`, values: [] };
+    }
+    return {
+        sql: `INSERT INTO ${qualify(schema, table)} (${cols.map(s => quoteIdent(s.column)).join(', ')}) ` +
+            `VALUES (${placeholders(cols.length)})`,
+        values: cols.map(s => s.value),
+    };
+}
+
+function updateRow(schema, table, set, key) {
+    const parts = set.map(s => quoteIdent(s.column) + (s.isDefault ? ' = DEFAULT' : ' = ?'));
+    return {
+        sql: `UPDATE ${qualify(schema, table)} SET ${parts.join(', ')} WHERE ${keyCondition(key)}`,
+        values: [...set.filter(s => !s.isDefault).map(s => s.value), ...key.map(k => k.value)],
+    };
+}
+
+/** INSERT with literal values, for "Copy As SQL INSERTs"; `target` is a quoted (qualified) table name. */
+function insertLiteral(target, columns, literals) {
+    return `INSERT INTO ${target} (${columns.map(quoteIdent).join(', ')}) VALUES (${literals.join(', ')})`;
+}
+
+function deleteRow(schema, table, key) {
+    return {
+        sql: `DELETE FROM ${qualify(schema, table)} WHERE ${keyCondition(key)}`,
+        values: key.map(k => k.value),
+    };
+}
+
+const PREVIEW_HEX_BYTES = 64;
+
+/** A statement with its values written in, for reading only (the statement runs with parameters). */
+function previewSql(sql, values) {
+    let i = 0;
+    return tokenize(sql, lex).map(t => {
+        if (t.type !== 'param' || t.text !== '?') {
+            return t.text;
+        }
+        const v = values[i++];
+        if (v === null || v === undefined) {
+            return 'NULL';
+        }
+        if (Buffer.isBuffer(v)) {
+            return v.length > PREVIEW_HEX_BYTES
+                ? `X'${v.subarray(0, PREVIEW_HEX_BYTES).toString('hex')}…' /* ${v.length} bytes */`
+                : `X'${v.toString('hex')}'`;
+        }
+        return quoteString(v);
+    }).join('');
+}
+
+function beginStatement() {
+    return 'START TRANSACTION';
+}
+
 // ---------------------------------------------------------------- vocabulary
 
 const keywords = `ACCESSIBLE ADD ALL ALTER ANALYZE AND AS ASC BEFORE BEGIN BETWEEN BIGINT BINARY BLOB BOTH BY CALL
@@ -819,6 +1092,16 @@ module.exports = {
     pageQuery,
     explain,
     selectFrom,
+    beginStatement,
+    editKind,
+    enumValues,
+    checkValue,
+    paramValue,
+    insertRow,
+    insertLiteral,
+    updateRow,
+    deleteRow,
+    previewSql,
     keywords,
     functions,
     // exported for tests

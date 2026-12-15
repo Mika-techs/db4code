@@ -144,3 +144,84 @@ test('transactionEffect knows begin, end and implicit commits', () => {
     assert.strictEqual(fx('TRUNCATE t'), 'implicit-commit');
     assert.strictEqual(fx('UPDATE t SET a = 1 WHERE b = 2'), null);
 });
+
+test('edit kinds', () => {
+    assert.strictEqual(d.editKind({ type: 'int(11)' }), 'text');
+    assert.strictEqual(d.editKind({ type: 'json' }), 'json');
+    assert.strictEqual(d.editKind({ type: "enum('a','b')" }), 'enum');
+    assert.strictEqual(d.editKind({ type: 'bit(1)' }), 'bits');
+    assert.strictEqual(d.editKind({ type: 'varbinary(16)' }), 'bytes');
+    assert.strictEqual(d.editKind({ type: 'longblob' }), 'bytes');
+    assert.strictEqual(d.editKind({ type: 'point' }), 'none');
+    assert.strictEqual(d.editKind({ type: 'int', generated: true }), 'none');
+    assert.deepStrictEqual(d.enumValues("enum('a','it''s','x,y')"), ['a', "it's", 'x,y']);
+    assert.strictEqual(d.enumValues('varchar(5)'), null);
+});
+
+test('value checks follow the column type', () => {
+    const ok = (type, v) => assert.strictEqual(d.checkValue({ type }, v), null, `${type} ${v}`);
+    const bad = (type, v) => assert.notStrictEqual(d.checkValue({ type }, v), null, `${type} ${v}`);
+    ok('int', '-2147483648');
+    bad('int', '2147483648');
+    bad('int', 'abc');
+    bad('int', '1.5');
+    ok('bigint unsigned', '18446744073709551615');
+    bad('bigint unsigned', '18446744073709551616');
+    bad('tinyint unsigned', '-1');
+    ok('decimal(5,2)', '123.45');
+    ok('decimal(5,2)', '-0.5');
+    bad('decimal(5,2)', '1234.5');
+    bad('decimal(5,2)', '1,5');
+    ok('double', '1e-10');
+    bad('double', 'x');
+    ok('date', '2024-02-29');
+    ok('date', '0000-00-00');
+    bad('date', '29.02.2024');
+    ok('datetime(6)', '2024-01-01 10:00:00.123456');
+    ok('timestamp', '2024-01-01');
+    ok('time', '-838:59:59');
+    ok('json', '{"a": 12345678901234567890}');
+    bad('json', '{a: 1}');
+    ok("enum('a','b')", 'b');
+    bad("enum('a','b')", 'c');
+    ok("set('a','b')", 'a,b');
+    ok("set('a','b')", '');
+    bad("set('a','b')", 'a,c');
+    ok('varchar(3)', '\u{1F600}ab');
+    bad('varchar(3)', 'abcd');
+    ok('bit(3)', "b'101'");
+    ok('bit(3)', '7');
+    bad('bit(3)', '8');
+    bad('bit(3)', 'x');
+    ok('text', 'anything');
+});
+
+test('BIT text becomes bytes, other text stays text', () => {
+    assert.deepStrictEqual(d.paramValue({ type: 'bit(10)' }, "b'1000000001'"), Buffer.from([0x02, 0x01]));
+    assert.deepStrictEqual(d.paramValue({ type: 'bit(1)' }, '1'), Buffer.from([1]));
+    assert.deepStrictEqual(d.paramValue({ type: 'bit(16)' }, '0xff'), Buffer.from([0, 0xff]));
+    assert.strictEqual(d.paramValue({ type: 'decimal(30,10)' }, '1.5'), '1.5');
+});
+
+test('DML for the table editor uses placeholders', () => {
+    const key = [{ column: 'a', value: '1' }, { column: 'b b', value: 'x' }];
+    assert.deepStrictEqual(d.updateRow('s', 't', [{ column: 'v', value: 'new' }, { column: 'w', isDefault: true }],
+        key), {
+        sql: `UPDATE ${B}s${B}.${B}t${B} SET ${B}v${B} = ?, ${B}w${B} = DEFAULT ` +
+            `WHERE ${B}a${B} = ? AND ${B}b b${B} = ?`,
+        values: ['new', '1', 'x'],
+    });
+    assert.deepStrictEqual(d.deleteRow('s', 't', key).values, ['1', 'x']);
+    const ins = d.insertRow('s', 't', [{ column: 'id', isDefault: true }, { column: 'v', value: null }]);
+    assert.strictEqual(ins.sql, `INSERT INTO ${B}s${B}.${B}t${B} (${B}v${B}) VALUES (?)`);
+    assert.deepStrictEqual(ins.values, [null]);
+    assert.strictEqual(d.insertRow('s', 't', [{ column: 'id', isDefault: true }]).sql,
+        `INSERT INTO ${B}s${B}.${B}t${B} () VALUES ()`);
+});
+
+test('preview writes values in, but not into quoted names', () => {
+    const sql = `UPDATE ${B}t?${B} SET ${B}v${B} = ?, ${B}b${B} = ? WHERE ${B}id${B} = ?`;
+    assert.strictEqual(d.previewSql(sql, ["it's", Buffer.from([1, 255]), null]),
+        `UPDATE ${B}t?${B} SET ${B}v${B} = 'it''s', ${B}b${B} = X'01ff' WHERE ${B}id${B} = NULL`);
+    assert.match(d.previewSql('SELECT ?', [Buffer.alloc(100)]), /…' \/\* 100 bytes \*\/$/);
+});

@@ -35,8 +35,13 @@
         return `${(n / 1024 / 1024).toFixed(1)} MB`;
     }
 
-    /** Text shown in a cell; `null` handled by the caller. */
+    const DEFAULT_TEXT = '<default>';
+
+    /** Text shown in a cell; `null` handled by the caller. `{def: true}` is a pending DEFAULT in the table editor. */
     function displayText(v) {
+        if (typeof v === 'object' && v.def) {
+            return DEFAULT_TEXT;
+        }
         if (typeof v === 'object') {
             const kind = v.mime ? v.mime.replace('image/', '').toUpperCase() : 'bytes';
             return `${kind} ${formatSize(v.size)} 0x${v.hex.slice(0, 16)}${v.size > 8 ? '…' : ''}`;
@@ -49,6 +54,9 @@
     function copyText(v, nullText) {
         if (v === null || v === undefined) {
             return nullText;
+        }
+        if (typeof v === 'object' && v.def) {
+            return '';
         }
         if (typeof v === 'object') {
             return '0x' + v.hex + (v.size * 2 > v.hex.length ? '…' : '');
@@ -68,6 +76,8 @@
          * @param {(col: number, additive: boolean) => void} [opts.onSort]  sort arrow clicked; no arrows without it
          * @param {(e: KeyboardEvent) => boolean} [opts.onKey]  return true when handled
          * @param {(row: number, col: number) => void} [opts.onOpen]  cell double-clicked
+         * @param {(row: number, col: number) => string} [opts.cellClass]  extra classes of a cell
+         * @param {(row: number) => string} [opts.rowClass]  extra classes of a row
          */
         constructor(host, opts) {
             this.opts = opts || {};
@@ -88,6 +98,7 @@
             this.orderBy = []; // [{index, desc}] shown as arrows in the header
             this.userSized = new Set(); // columns resized by hand
             this.measured = 0; // rows the current widths are based on
+            this.editing = null; // { r, c, input, done } while a cell editor is open
 
             this.scroll = el('div', 'grid-scroll');
             this.scroll.tabIndex = 0;
@@ -118,6 +129,7 @@
 
         /** Shows columns and rows; `rows` may grow later, followed by `rowsAppended()`. */
         setData(columns, rows) {
+            this.finishEdit(false);
             this.columns = columns;
             this.rows = rows;
             this.ranges = [];
@@ -133,6 +145,23 @@
         /** Sort shown in the header: [{index, desc}], first is the main sort. */
         setSort(orderBy) {
             this.orderBy = orderBy || [];
+            this.renderHeader();
+            this.invalidate();
+        }
+
+        /** Rows were added or removed anywhere: keeps the cursor and selection inside the rows. */
+        rowsChanged() {
+            const last = this.rows.length - 1;
+            if (last < 0) {
+                this.cursor = null;
+                this.ranges = [];
+            } else {
+                if (this.cursor && this.cursor.r > last) {
+                    this.cursor = { r: last, c: this.cursor.c };
+                }
+                this.ranges = this.ranges.filter(g => Math.min(g.r1, g.r2) <= last).map(g =>
+                    ({ ...g, r1: Math.min(g.r1, last), r2: Math.min(g.r2, last) }));
+            }
             this.renderHeader();
             this.invalidate();
         }
@@ -313,7 +342,7 @@
 
         renderRow(r, ctx) {
             const data = this.rows[r];
-            const row = el('div', 'grid-row');
+            const row = el('div', 'grid-row' + (this.opts.rowClass ? ' ' + this.opts.rowClass(r) : ''));
             row.style.top = r * ROW_HEIGHT + 'px';
             row.style.width = ctx.total;
             const num = el('div', 'grid-cell grid-rownum', String(r + 1));
@@ -332,6 +361,9 @@
                 if (v === null || v === undefined) {
                     cls += ' null';
                     text = ctx.nullText;
+                } else if (typeof v === 'object' && v.def) {
+                    cls += ' null';
+                    text = DEFAULT_TEXT;
                 } else {
                     text = displayText(v);
                     if (typeof v === 'object') {
@@ -345,6 +377,12 @@
                 }
                 if (this.cursor && this.cursor.r === r && this.cursor.c === c) {
                     cls += ' cur';
+                }
+                if (this.opts.cellClass) {
+                    const extra = this.opts.cellClass(r, c);
+                    if (extra) {
+                        cls += ' ' + extra;
+                    }
                 }
                 const cell = el('div', cls, text);
                 cell.style.width = this.widths[c] + 'px';
@@ -573,8 +611,75 @@
         focus() {
             this.scroll.focus();
         }
+
+        // ------------------------------------------------------------ cell editor
+
+        /**
+         * Opens an editor over a cell. `done(text, how)` is called when it closes with a value; `how` is 'enter',
+         * 'tab', 'shift-tab', 'blur' or 'submit' (Ctrl+Enter). Escape closes it without a value. Shift+Enter adds a
+         * line break.
+         */
+        startEdit(r, c, text, done) {
+            this.finishEdit(false);
+            this.select(r, c);
+            const input = el('textarea', 'grid-editor');
+            input.value = text;
+            input.spellcheck = false;
+            input.rows = 1;
+            const top = this.header.offsetHeight + r * ROW_HEIGHT;
+            input.style.top = top + 'px';
+            input.style.left = this.rowNumberWidth() + this.lefts[c] + 'px';
+            input.style.width = Math.max(this.widths[c], 120) + 'px';
+            const fit = () => {
+                const lines = Math.min(8, input.value.split('\n').length);
+                input.style.height = lines * ROW_HEIGHT + 'px';
+            };
+            fit();
+            input.addEventListener('input', fit);
+            input.addEventListener('keydown', e => {
+                e.stopPropagation();
+                const mod = e.ctrlKey || e.metaKey;
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    this.finishEdit(false);
+                } else if (e.key === 'Enter' && mod) {
+                    e.preventDefault();
+                    this.finishEdit(true, 'submit');
+                } else if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+                    e.preventDefault();
+                    this.finishEdit(true, 'enter');
+                } else if (e.key === 'Tab') {
+                    e.preventDefault();
+                    this.finishEdit(true, e.shiftKey ? 'shift-tab' : 'tab');
+                }
+            });
+            input.addEventListener('mousedown', e => e.stopPropagation());
+            input.addEventListener('blur', () => this.finishEdit(true, 'blur'));
+            this.editing = { r, c, input, done };
+            this.scroll.append(input);
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+        }
+
+        /** Closes the cell editor, handing its text on when `commit` is true. */
+        finishEdit(commit, how) {
+            const e = this.editing;
+            if (!e) {
+                return;
+            }
+            this.editing = null;
+            const text = e.input.value;
+            e.input.remove();
+            if (how !== 'blur') {
+                this.scroll.focus();
+            }
+            if (commit) {
+                e.done(text, how);
+            }
+        }
     }
 
     Grid.displayText = displayText;
+    Grid.copyText = copyText;
     root.DbGrid = Grid;
 })(typeof window !== 'undefined' ? window : globalThis);

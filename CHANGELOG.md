@@ -12,6 +12,14 @@
 - Transactions per console: Auto / Manual in the status bar, Commit (with the number of pending statements) and
   Rollback; asks before a console or connection with an open transaction goes away.
 - `:name` and `?` parameters in console statements ask for their values and remember them per console.
+- Table editor (M3): **Open Table** on a table or view opens its rows in an editor tab with the same paging, sort
+  and WHERE filter as results. Edit cells (double-click, `F2`, `Enter` or typing), paste TSV, Set NULL / DEFAULT,
+  Add Row, Clone Row, Delete Rows, Revert, and Load from File… for BLOB and text columns. Changed cells, new rows
+  and deleted rows are marked until **Submit** (`Ctrl+Enter`), which shows the statements first and runs them in one
+  transaction as prepared statements; a row that was changed or deleted in the meantime rolls everything back and
+  is named. Values are checked against the column type before anything runs. Tables without a primary key or a
+  NOT NULL unique key, views and read-only connections open read-only with a banner saying why. Closing a tab with
+  changes asks to submit or discard them.
 - `F5` runs the whole SQL file. "Run" / "Explain" lenses show in every SQL file; the first Run in a file without a
   connection asks for one. Clicking the connection in the status bar starts with the schemas of that connection.
 
@@ -25,5 +33,6 @@
 - Column widths follow the content again (they were only measured for results of up to 200 rows).
 - Copying from the grid goes through the browser's copy event, so it reaches the system clipboard on Wayland too.
 - Double-clicking a cell opens its value.
+- "Copy As SQL INSERTs" builds its statements in the dialect, like all other SQL.
 - SSL mode `verify-full` now checks the server's host name (mysql2 ignored the check before). With an IP address as
   host it stops with an error that asks for the host name or `verify-ca`.
