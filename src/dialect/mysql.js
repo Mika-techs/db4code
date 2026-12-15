@@ -3,6 +3,7 @@
 // MySQL and MariaDB share this file and differ only by `flavor`, read from SELECT VERSION() after connecting.
 
 const fs = require('fs');
+const net = require('net');
 const mysql = require('mysql2');
 const { tokenize, significant } = require('../tokenizer');
 
@@ -105,17 +106,21 @@ function sslOptions(ssl) {
     if (mode === 'disabled') {
         return undefined;
     }
-    const files = { ca: readOptional(ssl && ssl.ca), cert: readOptional(ssl && ssl.cert), key: readOptional(ssl && ssl.key) };
+    const files = {
+        ca: readOptional(ssl && ssl.ca), cert: readOptional(ssl && ssl.cert), key: readOptional(ssl && ssl.key),
+    };
     for (const k of Object.keys(files)) {
         if (files[k] === undefined) {
             delete files[k];
         }
     }
+    // mysql2 ignores checkServerIdentity; it checks the host name only with verifyIdentity, and only when the host is
+    // a name, so connect() refuses verify-full with an IP address
     if (mode === 'verify-ca') {
-        return { ...files, rejectUnauthorized: true, checkServerIdentity: () => undefined };
+        return { ...files, rejectUnauthorized: true, verifyIdentity: false };
     }
     if (mode === 'verify-full') {
-        return { ...files, rejectUnauthorized: true };
+        return { ...files, rejectUnauthorized: true, verifyIdentity: true };
     }
     return { ...files, rejectUnauthorized: false };
 }
@@ -244,6 +249,11 @@ class MysqlConnection {
  *                      stream (optional duplex, e.g. an SSH channel), readOnly
  */
 async function connect(cfg) {
+    // mysql2 would check an IP against the name "localhost" and fail with a misleading message
+    if (cfg.ssl && cfg.ssl.mode === 'verify-full' && net.isIP(String(cfg.host || ''))) {
+        throw new Error(`SSL mode verify-full needs the host name from the server certificate, not the IP address `
+            + `${cfg.host}. Use the host name, or verify-ca.`);
+    }
     const base = {
         host: cfg.host,
         port: cfg.port || 3306,
@@ -373,7 +383,7 @@ async function listColumns(db, schema) {
         // MariaDB reports a NULL default as the text NULL
         defaultValue: x.defaultValue == null || (db.flavor === 'mariadb' && x.defaultValue === 'NULL')
             ? null : String(x.defaultValue),
-        key: x.columnKey === 'PRI' ? 'primary' : x.columnKey === 'UNI' ? 'unique' : x.columnKey === 'MUL' ? 'index' : '',
+        key: { PRI: 'primary', UNI: 'unique', MUL: 'index' }[x.columnKey] || '',
         extra: x.extra || '',
         comment: x.comment || '',
     }));
@@ -625,17 +635,17 @@ function selectFrom(schema, table, columns) {
 
 // ---------------------------------------------------------------- vocabulary
 
-const keywords = `ACCESSIBLE ADD ALL ALTER ANALYZE AND AS ASC BEFORE BEGIN BETWEEN BIGINT BINARY BLOB BOTH BY CALL CASCADE
-CASE CHANGE CHAR CHARACTER CHECK COLLATE COLUMN COMMIT CONDITION CONSTRAINT CONTINUE CONVERT CREATE CROSS CURRENT_DATE
-CURRENT_TIME CURRENT_TIMESTAMP CURSOR DATABASE DATABASES DECIMAL DECLARE DEFAULT DELAYED DELETE DELIMITER DESC DESCRIBE
-DISTINCT DIV DO DOUBLE DROP DUPLICATE EACH ELSE ELSEIF END ENGINE ENUM ESCAPE EVENT EXISTS EXIT EXPLAIN FALSE FETCH
-FLOAT FOR FORCE FOREIGN FROM FULLTEXT FUNCTION GRANT GROUP HAVING IF IGNORE IN INDEX INNER INSERT INT INTEGER INTERVAL
-INTO IS ITERATE JOIN JSON KEY KEYS KILL LATERAL LEADING LEAVE LEFT LIKE LIMIT LINES LOAD LOCK LONGTEXT LOOP MEDIUMTEXT
-MOD MODIFY NATURAL NOT NULL OFFSET ON OPTIMIZE OR ORDER OUTER OVER PARTITION PRIMARY PROCEDURE RANGE READ RECURSIVE
-REFERENCES REGEXP RENAME REPEAT REPLACE RESTRICT RETURN RETURNS REVOKE RIGHT ROLLBACK ROW ROWS SCHEMA SCHEMAS SELECT
-SET SHOW SIGNAL SMALLINT SPATIAL START STRAIGHT_JOIN TABLE TEMPORARY TEXT THEN TINYINT TO TRAILING TRANSACTION TRIGGER
-TRUE TRUNCATE UNION UNIQUE UNLOCK UNSIGNED UPDATE USE USING VALUES VARBINARY VARCHAR VIEW WHEN WHERE WHILE WINDOW WITH
-XOR ZEROFILL`.split(/\s+/);
+const keywords = `ACCESSIBLE ADD ALL ALTER ANALYZE AND AS ASC BEFORE BEGIN BETWEEN BIGINT BINARY BLOB BOTH BY CALL
+CASCADE CASE CHANGE CHAR CHARACTER CHECK COLLATE COLUMN COMMIT CONDITION CONSTRAINT CONTINUE CONVERT CREATE CROSS
+CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP CURSOR DATABASE DATABASES DECIMAL DECLARE DEFAULT DELAYED DELETE DELIMITER
+DESC DESCRIBE DISTINCT DIV DO DOUBLE DROP DUPLICATE EACH ELSE ELSEIF END ENGINE ENUM ESCAPE EVENT EXISTS EXIT EXPLAIN
+FALSE FETCH FLOAT FOR FORCE FOREIGN FROM FULLTEXT FUNCTION GRANT GROUP HAVING IF IGNORE IN INDEX INNER INSERT INT
+INTEGER INTERVAL INTO IS ITERATE JOIN JSON KEY KEYS KILL LATERAL LEADING LEAVE LEFT LIKE LIMIT LINES LOAD LOCK LONGTEXT
+LOOP MEDIUMTEXT MOD MODIFY NATURAL NOT NULL OFFSET ON OPTIMIZE OR ORDER OUTER OVER PARTITION PRIMARY PROCEDURE RANGE
+READ RECURSIVE REFERENCES REGEXP RENAME REPEAT REPLACE RESTRICT RETURN RETURNS REVOKE RIGHT ROLLBACK ROW ROWS SCHEMA
+SCHEMAS SELECT SET SHOW SIGNAL SMALLINT SPATIAL START STRAIGHT_JOIN TABLE TEMPORARY TEXT THEN TINYINT TO TRAILING
+TRANSACTION TRIGGER TRUE TRUNCATE UNION UNIQUE UNLOCK UNSIGNED UPDATE USE USING VALUES VARBINARY VARCHAR VIEW WHEN WHERE
+WHILE WINDOW WITH XOR ZEROFILL`.split(/\s+/);
 
 const functions = `ABS ADDDATE AES_DECRYPT AES_ENCRYPT ANY_VALUE ASCII AVG BIN BIT_AND BIT_COUNT BIT_LENGTH BIT_OR
 BIT_XOR CAST CEIL CEILING CHAR_LENGTH COALESCE CONCAT CONCAT_WS CONVERT_TZ COUNT CRC32 CUME_DIST CURDATE CURTIME

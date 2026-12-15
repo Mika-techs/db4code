@@ -11,3 +11,5 @@
   is stored with a marker and read back as empty.
 - Disconnect now closes the session, collapses the connection node and drops its cached children.
 - Closing a connection on purpose no longer logs "write after end" as a lost connection.
+- SSL mode `verify-full` now checks the server's host name (mysql2 ignored the check before). With an IP address as
+  host it stops with an error that asks for the host name or `verify-ca`.

@@ -35,7 +35,7 @@ Each area lists what it must do and the **acceptance** check for "done".
   - connect timeout
   - SQL run at session start (e.g. `SET time_zone`)
 - SSL modes: `disabled`, `preferred`, `required`, `verify-ca`, `verify-full`, with optional CA, client certificate
-  and key files. Azure Flexible Server works with `required` and the default CA bundle.
+  and key files. Azure Flexible Server works with `required` … `verify-full` and the default CA bundle.
 - SSH tunnel: host, port, user, password or private key file (+ passphrase), with a local port forward opened per
   connection.
 - Storage:
@@ -350,3 +350,7 @@ Times are rough, assuming Claude writes the code and the user tests between mile
 9. **SSH in the dialog:** the connection model has the SSH fields from M1 on; the dialog and the tunnel come in M6.
 10. **Empty passwords:** SecretStorage reads an empty string back as "nothing stored", so a saved empty password is
     stored as a marker and read back as `''`.
+11. **verify-full:** mysql2 ignores `checkServerIdentity` and checks the host name only with `ssl.verifyIdentity`,
+    and only when the host is a name. `verify-full` sets `verifyIdentity: true` and refuses an IP address with a clear
+    error before connecting; `verify-ca` sets `verifyIdentity: false`. Checked against Azure Flexible Server
+    (2026-12-15): `required`, `verify-ca` and `verify-full` work with the default CA bundle.

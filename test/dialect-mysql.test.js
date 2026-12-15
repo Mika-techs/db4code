@@ -57,10 +57,14 @@ test('SSL options per mode', () => {
     assert.strictEqual(d.sslOptions({ mode: 'disabled' }), undefined);
     assert.deepStrictEqual(d.sslOptions({ mode: 'required' }), { rejectUnauthorized: false });
     assert.deepStrictEqual(d.sslOptions({ mode: 'preferred' }), { rejectUnauthorized: false });
-    assert.strictEqual(d.sslOptions({ mode: 'verify-full' }).rejectUnauthorized, true);
-    const ca = d.sslOptions({ mode: 'verify-ca' });
-    assert.strictEqual(ca.rejectUnauthorized, true);
-    assert.strictEqual(ca.checkServerIdentity(), undefined);
+    // mysql2 checks the host name only with verifyIdentity; checkServerIdentity is ignored
+    assert.deepStrictEqual(d.sslOptions({ mode: 'verify-full' }), { rejectUnauthorized: true, verifyIdentity: true });
+    assert.deepStrictEqual(d.sslOptions({ mode: 'verify-ca' }), { rejectUnauthorized: true, verifyIdentity: false });
+});
+
+test('verify-full refuses an IP address before connecting', async () => {
+    await assert.rejects(d.connect({ host: '10.0.0.1', user: 'u', ssl: { mode: 'verify-full' } }),
+        /verify-full needs the host name/);
 });
 
 test('typeCast keeps numbers as strings, JSON as text, BIT as bytes', () => {
