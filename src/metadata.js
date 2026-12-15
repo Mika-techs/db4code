@@ -36,6 +36,11 @@ class MetadataCache {
         return this.schemaList;
     }
 
+    /** The schema list if it was loaded (or is loading), else null; never queries. */
+    peekSchemas() {
+        return this.schemaList ? this.schemaList.catch(() => null) : null;
+    }
+
     level(schema, level) {
         if (!LOADERS[level]) {
             throw new Error(`Unknown metadata level: ${level}`);

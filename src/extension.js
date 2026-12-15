@@ -20,6 +20,7 @@ const { BlobStore } = require('./values');
 const { describeValue, hexDump } = require('./value-content');
 const { FORMATS, formatCopy } = require('./copy-formats');
 const { findParams, paramNames, substitute } = require('./params');
+const { SqlLanguage } = require('./language');
 const { openTableEditor, activeTableEditor, tableEditorsOf, VIEW_TYPE: TABLE_VIEW } = require('./table-editor');
 
 const BINDINGS_KEY = 'db4code.bindings';
@@ -41,6 +42,7 @@ function config() {
         historyMax: c.get('history.maxEntries', 5000),
         log: c.get('log', 'statements'),
         nullDisplay: c.get('nullDisplay', '<null>'),
+        keywordCase: c.get('keywordCase', 'upper'),
     };
 }
 
@@ -899,13 +901,14 @@ class Extension {
         return node && node.connId ? this.store.get(node.connId) : null;
     }
 
+    /** URI of the read-only DDL document of an object. */
+    ddlUri(def, kind, schema, name) {
+        const query = new URLSearchParams({ c: def.id, k: kind, s: schema, n: name }).toString();
+        return vscode.Uri.from({ scheme: DDL_SCHEME, path: `/${def.name}/${schema}.${name}.sql`, query });
+    }
+
     async showDdl(node) {
-        const def = this.defOf(node);
-        const kind = node.kind;
-        const query = new URLSearchParams({ c: def.id, k: kind, s: node.schema, n: node.name }).toString();
-        const uri = vscode.Uri.from({
-            scheme: DDL_SCHEME, path: `/${def.name}/${node.schema}.${node.name}.sql`, query,
-        });
+        const uri = this.ddlUri(this.defOf(node), node.kind, node.schema, node.name);
         const doc = await vscode.workspace.openTextDocument(uri);
         await vscode.window.showTextDocument(doc, { preview: true });
     }
@@ -1151,6 +1154,7 @@ class Extension {
         c.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(VALUE_SCHEME, {
             provideTextDocumentContent: uri => this.valueDocs.get(uri.toString()) ?? '',
         }));
+        new SqlLanguage(this).register(c);
         c.subscriptions.push(vscode.languages.registerCodeLensProvider({ language: 'sql' }, {
             onDidChangeCodeLenses: this.lensEmitter.event,
             provideCodeLenses: doc => this.codeLenses(doc),

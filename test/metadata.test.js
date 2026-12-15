@@ -49,3 +49,14 @@ test('failed loads are retried, invalidation reloads', async () => {
     await m.schemas();
     assert.strictEqual(calls.filter(c => c === 'schemas').length, 1);
 });
+
+test('peeking never queries', async () => {
+    const calls = [];
+    const m = new MetadataCache(fakeDialect(calls), async () => ({}));
+    assert.strictEqual(m.peekSchemas(), null);
+    assert.strictEqual(await m.peek('s', 'columns'), null);
+    assert.deepStrictEqual(calls, []);
+    await m.schemas();
+    assert.deepStrictEqual(await m.peekSchemas(), [{ name: 's' }]);
+    assert.deepStrictEqual(calls, ['schemas']);
+});

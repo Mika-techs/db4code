@@ -20,6 +20,10 @@
   is named. Values are checked against the column type before anything runs. Tables without a primary key or a
   NOT NULL unique key, views and read-only connections open read-only with a banner saying why. Closing a tab with
   changes asks to submit or discard them.
+- Writing SQL (M4): completion of keywords, functions, schemas, tables and columns by position in the statement,
+  with aliases, CTEs, derived tables and correlated subqueries (`SELECT t. FROM tarif t` offers the columns of
+  `tarif`); hover on tables and columns; Go to Definition opens the DDL; Format Document / Selection with
+  sql-formatter, statement by statement, leaving `DELIMITER` blocks and stored programs alone.
 - `F5` runs the whole SQL file. "Run" / "Explain" lenses show in every SQL file; the first Run in a file without a
   connection asks for one. Clicking the connection in the status bar starts with the schemas of that connection.
 

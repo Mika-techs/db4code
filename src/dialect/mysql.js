@@ -5,6 +5,7 @@
 const fs = require('fs');
 const net = require('net');
 const mysql = require('mysql2');
+const sqlFormatter = require('sql-formatter');
 const { tokenize, significant } = require('../tokenizer');
 
 const Q = '`'; // backtick, spelled out so code outside this file can be checked for stray quoting
@@ -1025,6 +1026,47 @@ function beginStatement() {
     return 'START TRANSACTION';
 }
 
+// ---------------------------------------------------------------- formatting and names
+
+/**
+ * One statement formatted with sql-formatter. Throws when sql-formatter cannot parse it.
+ * @param {string} sql
+ * @param {{keywordCase?: string, tabWidth?: number, useTabs?: boolean, flavor?: string}} o
+ */
+function formatStatement(sql, o = {}) {
+    return sqlFormatter.format(sql, {
+        language: o.flavor === 'mariadb' ? 'mariadb' : 'mysql',
+        keywordCase: ['upper', 'lower', 'preserve'].includes(o.keywordCase) ? o.keywordCase : 'upper',
+        tabWidth: o.tabWidth || 4,
+        useTabs: Boolean(o.useTabs),
+        paramTypes: { positional: true, named: [':'] },
+    });
+}
+
+/** Stored programs keep their own layout: sql-formatter does not know their bodies well enough. */
+function keepFormatting(sql) {
+    const sig = words(tokenize(sql, lex)).filter(t => t.type === 'word').slice(0, 4).map(t => t.upper);
+    if (sig[0] !== 'CREATE') {
+        return false;
+    }
+    return sig.some(w => ['PROCEDURE', 'FUNCTION', 'TRIGGER', 'EVENT'].includes(w));
+}
+
+let keywordSet = null;
+
+/** True when a name has to be quoted to be used as an identifier. */
+function identNeedsQuote(name) {
+    if (!keywordSet) {
+        keywordSet = new Set(keywords);
+    }
+    return !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) || /^\d+$/.test(name) || keywordSet.has(name.toUpperCase());
+}
+
+/** Identifier as it is written into SQL: quoted only when needed. */
+function writeIdent(name) {
+    return identNeedsQuote(name) ? quoteIdent(name) : name;
+}
+
 // ---------------------------------------------------------------- vocabulary
 
 const keywords = `ACCESSIBLE ADD ALL ALTER ANALYZE AND AS ASC BEFORE BEGIN BETWEEN BIGINT BINARY BLOB BOTH BY CALL
@@ -1102,6 +1144,10 @@ module.exports = {
     updateRow,
     deleteRow,
     previewSql,
+    formatStatement,
+    keepFormatting,
+    identNeedsQuote,
+    writeIdent,
     keywords,
     functions,
     // exported for tests

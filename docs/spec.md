@@ -236,8 +236,11 @@ Each area lists what it must do and the **acceptance** check for "done".
 | `src/dialect/mysql.js` | metadata queries, DDL generation, quoting, type mapping, keywords/functions |
 | `src/metadata.js` | metadata cache per connection/schema, invalidated on DDL and on refresh |
 | `src/splitter.js` | statement splitter (DELIMITER, comments, strings) |
-| `src/completion.js` | tokenizer + statement context + candidates (pure, testable) |
+| `src/completion.js` | statement context, candidates, hover / definition targets (pure, testable) |
+| `src/format.js` | Format SQL statement by statement |
+| `src/language.js` | completion, hover, definition and formatting providers |
 | `src/editing.js` | pending changes → parameterized DML, row identity |
+| `src/table-editor.js` | table editor tab (host side) |
 | `src/export/*.js` | CSV, JSON, SQL, Markdown writers (streaming) |
 | `src/history.js` | query history store |
 | `media/grid.js`, `media/grid.css` | virtual grid, shared by results, table editor and import preview |
@@ -297,7 +300,7 @@ this list**, no bundler, and `node_modules` goes into the `.vsix` (`vsce package
 |---|---|---|
 | `mysql2` | MySQL protocol, SSL, streaming, prepared statements | `supportBigNumbers: true`, `bigNumberStrings: true`, `decimalNumbers: false`, `dateStrings: true`, `typeCast` for BIT/BLOB |
 | `ssh2` | SSH tunnels | optional native crypto is not needed |
-| `sql-formatter` | Format SQL | |
+| `sql-formatter` | Format SQL | pinned exactly (15.10.0); used only in `src/dialect/` |
 | `elkjs` | ER layout | vendored as `media/vendor/elk.bundled.js` (webview) |
 
 Rejected: `dt-sql-parser` / ANTLR grammars (MBs, slow cold start; a tolerant tokenizer is enough for completion),
@@ -431,3 +434,21 @@ Times are rough, assuming Claude writes the code and the user tests between mile
     and UTF-8 text into other columns, up to 64 MB. Loaded bytes stay in the editor (not the BlobStore, which may
     drop old values) until submit or reload. Byte keys and unchanged byte values are resolved from the preview when
     it is complete, else from the BlobStore.
+29. **Completion (M4)** looks at the statement around the cursor only. It finds the query scope (subqueries in
+    parentheses), the tables that scope sees (FROM / JOIN / UPDATE / INTO, with aliases, CTEs and derived tables;
+    outer scopes too, for correlated subqueries), and what fits at the cursor: tables and schemas after FROM / JOIN /
+    UPDATE / INTO / TABLE and after a comma in FROM; columns of all tables in scope, aliases, functions and keywords
+    in SELECT / WHERE / ON / SET / BY / HAVING / USING and inside parentheses; `x.` completes the columns of alias or
+    table `x`, or the tables of schema `x`; `s.t.` the columns of `s.t`. The same column in two joined tables shows
+    twice, with its table. Names are inserted quoted only when they need it; keywords follow `db4code.keywordCase`.
+    Nothing is offered inside strings and comments.
+30. **Metadata for completion** comes only from a connected session, so typing never asks for a password. Levels
+    already loaded answer at once; a missing one starts loading and is waited for up to 400 ms, otherwise the list
+    is marked incomplete and VS Code asks again on the next key.
+31. **Hover** on a column shows type, nullability, default, key, extra and comment; on a table its engine, row
+    estimate, comment and columns. **Go to Definition** on a table or view opens its DDL, on a column the table's DDL
+    at that column. Columns of CTEs and derived tables have neither.
+32. **Format SQL** (Format Document / Format Selection, `Shift+Alt+F`) runs sql-formatter (MySQL or MariaDB by the
+    server's flavor, tab size from the editor) on each statement separately. Text between statements, `DELIMITER`
+    lines, stored program bodies and statements it cannot parse stay as they are; `:name` and `?` are kept.
+    sql-formatter is pinned to 15.10.0: 15.10.1 had been out for one day when it was added.

@@ -2,7 +2,7 @@
 
 A MySQL / MariaDB database tool window for VS Code, modeled on the Database tool window of JetBrains IDEs.
 
-**Status: in development (milestone M3).** Not published yet; install from a local `.vsix`.
+**Status: in development (milestone M4).** Not published yet; install from a local `.vsix`.
 
 ## What works
 
@@ -35,6 +35,9 @@ A MySQL / MariaDB database tool window for VS Code, modeled on the Database tool
   fills cells. **Submit** (`Ctrl+Enter`) previews the statements and runs them in one transaction with parameters.
   Rows are found again by the primary key (or a NOT NULL unique key); if one is gone, nothing is saved. BLOB and text
   values can be loaded from a file.
+- **Writing SQL**: completion of keywords, functions, schemas, tables and columns, aware of aliases, CTEs and
+  subqueries; hover on a table or column shows its definition; `F12` (Go to Definition) opens the DDL;
+  `Shift+Alt+F` formats the file or the selection (keyword case: `db4code.keywordCase`).
 - **Transactions** per console: `Tx: Auto` / `Tx: Manual` in the status bar, **Commit** (with the number of pending
   statements) and **Rollback**.
 - **Parameters**: `:name` and `?` in a statement ask for their values (as SQL: `42`, `'text'`, `NULL`).
@@ -50,6 +53,7 @@ The full plan is in `docs/spec.md` in the source repository.
 |---|---|---|
 | `db4code.resultLimit` | 500 | `LIMIT` added to console SELECTs without one; 0 turns it off |
 | `db4code.pageSize` | 500 | rows per page in the table editor |
+| `db4code.keywordCase` | `upper` | keyword case for formatting and completion: `upper` / `lower` / `preserve` |
 | `db4code.confirmDmlWithoutWhere` | true | ask before `UPDATE` / `DELETE` without `WHERE` |
 | `db4code.history.maxEntries` | 5000 | |
 | `db4code.log` | `statements` | output channel: `off` / `statements` / `all` |
