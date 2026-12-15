@@ -2,7 +2,7 @@
 
 A MySQL / MariaDB database tool window for VS Code, modeled on the Database tool window of JetBrains IDEs.
 
-**Status: in development (milestone M5).** Not published yet; install from a local `.vsix`.
+**Status: in development (milestone M6, the last before 1.0).** Not published yet; install from a local `.vsix`.
 
 ## What works
 
@@ -11,7 +11,8 @@ A MySQL / MariaDB database tool window for VS Code, modeled on the Database tool
   Passwords are kept only in VS Code's SecretStorage (an empty password can be saved too). **Test Connection** shows
   the server version, the SSL cipher and the time taken. Definitions are stored per user or in `.vscode/db4code.json`
   for the workspace.
-- **Import** from a Database Client export (`database-client-config.json`).
+- **SSH tunnel** with password, private key or SSH agent; the server's host key is checked.
+- **Import** from a Database Client export (`database-client-config.json`) or IntelliJ (`.idea/dataSources.xml`).
 - **Database Explorer**: connection → schema → Tables / Views / Routines / Triggers / Events → Columns / Indexes /
   Foreign keys / Triggers, loaded lazily with one query per level and schema. New Console, Generate SELECT, Show DDL,
   Copy Name, Refresh, Connect / Disconnect / Reconnect.
@@ -43,6 +44,9 @@ A MySQL / MariaDB database tool window for VS Code, modeled on the Database tool
 - **ER diagram** of a schema or of selected tables, with drag, zoom, highlighted neighbours, **virtual relations**
   (for schemas without declared foreign keys) and export to SVG or PNG.
 - **Truncate / Drop** from the explorer, each confirmed with a modal that names what is affected.
+- **Export** a table or a result to CSV, JSON, SQL `INSERT`s or Markdown (streamed, for any size); **Dump** a
+  schema or tables to a `.sql` file (built in or with `mysqldump`); **Import** a CSV file into a table with column
+  mapping and preview; **Run SQL File…** with progress.
 - **Transactions** per console: `Tx: Auto` / `Tx: Manual` in the status bar, **Commit** (with the number of pending
   statements) and **Rollback**.
 - **Parameters**: `:name` and `?` in a statement ask for their values (as SQL: `42`, `'text'`, `NULL`).

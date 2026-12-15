@@ -4,7 +4,7 @@
 
 const vscode = require('vscode');
 const { webviewHtml } = require('./webview-html');
-const { normalize, validate, SSL_MODES, COLORS } = require('./connections');
+const { normalize, validate, SSL_MODES, COLORS, SSH_AUTH } = require('./connections');
 const { testConnection } = require('./session');
 const { getDialect } = require('./dialect');
 
@@ -16,6 +16,7 @@ const open = new Map(); // connection id -> panel
  * @param {import('./connections').ConnectionStore} ctx.store
  * @param {boolean} ctx.workspaceAvailable
  * @param {(def: object) => void} ctx.onSaved
+ * @param {(def: object, fingerprint: string) => Promise<boolean>} ctx.verifyHostKey
  * @param {object|null} def  existing definition, or null / a draft for a new one
  * @param {boolean} isNew
  */
@@ -39,7 +40,10 @@ async function openConnectionPanel(ctx, def, isNew) {
         scripts: ['connection.js'],
         body: '<form id="form" autocomplete="off"></form>',
     });
-    const hasPassword = !isNew && (await ctx.store.secret('password', draft.id)) !== undefined;
+    const stored = async kind => (isNew ? undefined : ctx.store.secret(kind, draft.id));
+    const hasPassword = (await stored('password')) !== undefined;
+    const hasSshPassword = (await stored('sshPassword')) !== undefined;
+    const hasSshPassphrase = (await stored('sshPassphrase')) !== undefined;
     const post = msg => panel.webview.postMessage(msg);
 
     // the password typed so far, or undefined to keep / use the stored one
@@ -56,6 +60,7 @@ async function openConnectionPanel(ctx, def, isNew) {
                 case 'ready':
                     post({
                         type: 'init', def: draft, isNew, nameGiven: Boolean(def && def.name), hasPassword,
+                        hasSshPassword, hasSshPassphrase, sshAuth: SSH_AUTH,
                         sslModes: SSL_MODES, colors: COLORS, workspaceAvailable: ctx.workspaceAvailable,
                     });
                     break;
@@ -68,7 +73,16 @@ async function openConnectionPanel(ctx, def, isNew) {
                     }
                     const dialect = getDialect(d.dialect);
                     try {
-                        const r = await testConnection(d, await passwordOf(msg), dialect);
+                        const sshSecret = async (kind, changed, value) => (changed ? value || ''
+                            : (await stored(kind)) ?? undefined);
+                        const r = await testConnection(d, await passwordOf(msg), dialect, {
+                            secrets: {
+                                sshPassword: await sshSecret('sshPassword', msg.sshPasswordChanged, msg.sshPassword),
+                                sshPassphrase: await sshSecret('sshPassphrase', msg.sshPassphraseChanged,
+                                    msg.sshPassphrase) || undefined,
+                            },
+                            verifyHostKey: fp => ctx.verifyHostKey(d, fp),
+                        });
                         post({ type: 'test-result', ok: true, text: `Connected: ${r.version}` +
                             ` · ${r.cipher ? 'SSL ' + r.cipher : 'not encrypted'} · ${r.ms} ms` });
                     } catch (err) {
@@ -89,6 +103,17 @@ async function openConnectionPanel(ctx, def, isNew) {
                     } else if (msg.passwordChanged || isNew) {
                         secrets.password = String(msg.password || ''); // '' is a real (empty) password
                     }
+                    if (!d.ssh.enabled || !d.ssh.savePassword) {
+                        secrets.sshPassword = null;
+                        secrets.sshPassphrase = null;
+                    } else {
+                        if (msg.sshPasswordChanged) {
+                            secrets.sshPassword = String(msg.sshPassword || '');
+                        }
+                        if (msg.sshPassphraseChanged) {
+                            secrets.sshPassphrase = msg.sshPassphrase ? String(msg.sshPassphrase) : null;
+                        }
+                    }
                     const saved = await ctx.store.save(d, secrets);
                     ctx.onSaved(saved);
                     panel.dispose();
@@ -99,7 +124,8 @@ async function openConnectionPanel(ctx, def, isNew) {
                     break;
                 case 'pick-file': {
                     const picked = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: 'Select',
-                        filters: { 'Certificates and keys': ['pem', 'crt', 'cer', 'key'], 'All files': ['*'] } });
+                        filters: msg.field === 'sshKeyFile' ? undefined
+                            : { 'Certificates and keys': ['pem', 'crt', 'cer', 'key'], 'All files': ['*'] } });
                     if (picked && picked[0]) {
                         post({ type: 'file', field: msg.field, path: picked[0].fsPath });
                     }

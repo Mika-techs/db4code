@@ -17,6 +17,7 @@ const lex = {
     dashCommentNeedsSpace: true,
     backslashEscapes: true,
     delimiterCommand: true,
+    executableComments: true,
 };
 
 function quoteIdent(name) {
@@ -194,11 +195,26 @@ class MysqlConnection {
         return new Promise((resolve, reject) => {
             let batch = [];
             let hasFields = false;
+            // onRows may return a promise (an export waiting for its file): the connection pauses until then
+            let waiting = 0;
             const flush = () => {
                 if (batch.length) {
                     const b = batch;
                     batch = [];
-                    handlers.onRows(b);
+                    const r = handlers.onRows(b);
+                    if (r && typeof r.then === 'function') {
+                        if (waiting++ === 0) {
+                            this.raw.pause();
+                        }
+                        r.then(() => {
+                            if (--waiting === 0) {
+                                this.raw.resume();
+                            }
+                        }, err => {
+                            this.raw.resume();
+                            q.emit('error', err);
+                        });
+                    }
                 }
             };
             const q = this.raw.query({ sql, values, rowsAsArray: true, typeCast });
@@ -296,7 +312,7 @@ class MysqlConnection {
 /**
  * Opens a connection.
  * @param {object} cfg  host, port, user, password, database, connectTimeout (ms), ssl {mode, ca, cert, key},
- *                      stream (optional duplex, e.g. an SSH channel), readOnly
+ *                      openStream (optional: async () => duplex, e.g. an SSH channel), readOnly
  */
 async function connect(cfg) {
     // mysql2 would check an IP against the name "localhost" and fail with a misleading message
@@ -320,23 +336,23 @@ async function connect(cfg) {
         multipleStatements: false,
         typeCast,
     };
-    if (cfg.stream) {
-        base.stream = cfg.stream;
-    }
     const ssl = sslOptions(cfg.ssl);
     // Without TLS, caching_sha2_password needs the server's RSA key. Fetching it over a plain connection is only
     // allowed when the user chose no encryption anyway (or "preferred" found a server without SSL).
     const plain = { ...base, ssl: undefined, allowPublicKeyRetrieval: true };
+    // through an SSH tunnel each attempt needs its own channel
+    const attempt = async options => rawConnect(cfg.openStream ? { ...options, stream: await cfg.openStream() }
+        : options);
     let raw;
     try {
-        raw = await rawConnect(ssl ? { ...base, ssl } : plain);
+        raw = await attempt(ssl ? { ...base, ssl } : plain);
     } catch (err) {
         // "preferred" falls back to plain only when the server has no SSL at all
         const preferred = !cfg.ssl || !cfg.ssl.mode || cfg.ssl.mode === 'preferred';
         if (!(preferred && err && err.code === 'HANDSHAKE_NO_SSL_SUPPORT')) {
             throw err;
         }
-        raw = await rawConnect(plain);
+        raw = await attempt(plain);
     }
     const conn = new MysqlConnection(raw, '');
     try {
@@ -993,6 +1009,22 @@ function insertLiteral(target, columns, literals) {
     return `INSERT INTO ${target} (${columns.map(quoteIdent).join(', ')}) VALUES (${literals.join(', ')})`;
 }
 
+/** One INSERT with several rows of literal values (exports and dumps). */
+function insertLiteralRows(target, columns, rows) {
+    return `INSERT INTO ${target} (${columns.map(quoteIdent).join(', ')}) VALUES\n` +
+        rows.map(r => '(' + r.join(', ') + ')').join(',\n');
+}
+
+/** A parameterized INSERT of `rowCount` rows (CSV import). */
+function insertRowsSql(schema, table, columns, rowCount) {
+    const one = '(' + placeholders(columns.length) + ')';
+    return `INSERT INTO ${qualify(schema, table)} (${columns.map(quoteIdent).join(', ')}) VALUES ` +
+        new Array(rowCount).fill(one).join(', ');
+}
+
+/** Most placeholders one prepared statement may have. */
+const MAX_PARAMS = 65535;
+
 function deleteRow(schema, table, key) {
     return {
         sql: `DELETE FROM ${qualify(schema, table)} WHERE ${keyCondition(key)}`,
@@ -1020,6 +1052,81 @@ function previewSql(sql, values) {
         }
         return quoteString(v);
     }).join('');
+}
+
+// ---------------------------------------------------------------- dumps
+
+function dumpHeader(schema, version) {
+    return [
+        `-- DB4Code dump of schema ${schema}`,
+        `-- Server ${version}, ${new Date().toISOString()}`,
+        '',
+        'SET NAMES utf8mb4;',
+        'SET FOREIGN_KEY_CHECKS = 0;',
+        "SET SQL_MODE = 'NO_AUTO_VALUE_ON_ZERO';",
+        '',
+    ].join('\n') + '\n';
+}
+
+function dumpFooter() {
+    return '\nSET FOREIGN_KEY_CHECKS = 1;\n';
+}
+
+function dropTableIfExists(table, kind) {
+    return `DROP ${kind === 'view' ? 'VIEW' : 'TABLE'} IF EXISTS ${quoteIdent(table)};`;
+}
+
+/** A stored program in a dump, between DELIMITER lines, so its body can contain semicolons. */
+function delimited(ddl) {
+    return `DELIMITER ;;\n${ddl} ;;\nDELIMITER ;`;
+}
+
+/** SHOW CREATE output made schema-neutral: the dump restores into any schema. */
+function unqualifyDdl(ddl, schema) {
+    return ddl.split(quoteIdent(schema) + '.').join('');
+}
+
+/**
+ * mysqldump (or mariadb-dump) arguments. The password goes into a defaults file passed first; it never appears on
+ * the command line.
+ * @param {object} c  host, port, user, schema, tables, ssl {mode, ca, cert, key}, mariadbClient, mariadbServer
+ * @param {string} defaultsFile
+ */
+function dumpToolArgs(c, defaultsFile) {
+    const args = [`--defaults-extra-file=${defaultsFile}`, `--host=${c.host}`, `--port=${c.port}`, `--user=${c.user}`,
+        '--single-transaction', '--routines', '--triggers', '--events', '--hex-blob',
+        '--default-character-set=utf8mb4'];
+    const mode = (c.ssl && c.ssl.mode) || 'preferred';
+    if (c.mariadbClient) {
+        if (mode === 'disabled') {
+            args.push('--skip-ssl');
+        } else if (mode !== 'preferred') {
+            args.push('--ssl');
+            if (mode === 'verify-ca' || mode === 'verify-full') {
+                args.push('--ssl-verify-server-cert');
+            }
+        }
+    } else {
+        const m = { disabled: 'DISABLED', preferred: 'PREFERRED', required: 'REQUIRED', 'verify-ca': 'VERIFY_CA',
+            'verify-full': 'VERIFY_IDENTITY' }[mode];
+        args.push(`--ssl-mode=${m}`);
+        if (c.mariadbServer) {
+            args.push('--column-statistics=0'); // MariaDB has no column statistics table
+        }
+    }
+    for (const [opt, file] of [['--ssl-ca', c.ssl && c.ssl.ca], ['--ssl-cert', c.ssl && c.ssl.cert],
+        ['--ssl-key', c.ssl && c.ssl.key]]) {
+        if (file) {
+            args.push(`${opt}=${file}`);
+        }
+    }
+    args.push(c.schema, ...(c.tables || []));
+    return args;
+}
+
+/** Content of the defaults file for dumpToolArgs. */
+function dumpToolDefaults(password) {
+    return `[client]\npassword="${String(password).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`;
 }
 
 function beginStatement() {
@@ -1144,6 +1251,16 @@ module.exports = {
     paramValue,
     insertRow,
     insertLiteral,
+    insertLiteralRows,
+    insertRowsSql,
+    maxParams: MAX_PARAMS,
+    dumpHeader,
+    dumpFooter,
+    dropTableIfExists,
+    delimited,
+    unqualifyDdl,
+    dumpToolArgs,
+    dumpToolDefaults,
     updateRow,
     deleteRow,
     previewSql,

@@ -148,6 +148,8 @@
             openValue(grid.cursor.r, grid.cursor.c);
         } else if (msg.action === 'recordView') {
             setRecordView(!state.recordView);
+        } else if (msg.action === 'export') {
+            vscode.postMessage({ type: 'exportResult', resultId: t.id });
         }
     }
 

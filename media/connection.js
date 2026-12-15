@@ -6,6 +6,8 @@
     const vscode = acquireVsCodeApi();
     const form = document.getElementById('form');
     let passwordChanged = false;
+    let sshPasswordChanged = false;
+    let sshPassphraseChanged = false;
     let init = null;
 
     function el(tag, attrs, text) {
@@ -109,6 +111,9 @@
             row('CA file', fileInput('sslCa', d.ssl.ca)),
             row('Client certificate', fileInput('sslCert', d.ssl.cert)),
             row('Client key', fileInput('sslKey', d.ssl.key)),
+            section('SSH tunnel'),
+            row('', checkbox('sshEnabled', 'Connect through an SSH tunnel', d.ssh.enabled)),
+            el('div', { id: 'sshFields' }),
             section('Options'),
             row('Schema filter', input('schemaFilter', d.schemaFilter, { placeholder: 'e.g. web_*, !mysql' }),
                 'Comma-separated patterns, * as wildcard, ! to hide. Empty shows all schemas.'),
@@ -123,6 +128,7 @@
             el('div', { className: 'result', id: 'result' }),
             buttons(),
         );
+        buildSsh(m);
         $('initSql').value = d.initSql || '';
         $('production').addEventListener('change', () => {
             if ($('production').checked && !$('color').value) {
@@ -130,6 +136,48 @@
             }
         });
         $(m.isNew ? 'name' : 'host').focus();
+    }
+
+    function buildSsh(m) {
+        const s = m.def.ssh;
+        const pw = input('sshPassword', '', { type: 'password',
+            placeholder: m.hasSshPassword ? 'stored — leave empty to keep' : '' });
+        pw.addEventListener('input', () => {
+            sshPasswordChanged = true;
+        });
+        const pp = input('sshPassphrase', '', { type: 'password',
+            placeholder: m.hasSshPassphrase ? 'stored — leave empty to keep' : 'none' });
+        pp.addEventListener('input', () => {
+            sshPassphraseChanged = true;
+        });
+        const labels = { password: 'Password', key: 'Private key file', agent: 'SSH agent (SSH_AUTH_SOCK)' };
+        $('sshFields').replaceChildren(
+            row('SSH host', input('sshHost', s.host)),
+            row('SSH port', input('sshPort', s.port, { type: 'number', min: '1', max: '65535' })),
+            row('SSH user', input('sshUser', s.user)),
+            row('Authentication', select('sshAuth', m.sshAuth.map(a => [a, labels[a] || a]), s.auth)),
+            el('div', { id: 'sshPasswordRow' }),
+            el('div', { id: 'sshKeyRows' }),
+            row('', checkbox('sshSave', 'Save SSH password / passphrase (SecretStorage)', s.savePassword)),
+        );
+        $('sshPasswordRow').append(row('SSH password', pw));
+        $('sshKeyRows').append(row('Key file', fileInput('sshKeyFile', s.keyFile)), row('Passphrase', pp));
+        const show = () => {
+            $('sshFields').style.display = $('sshEnabled').checked ? '' : 'none';
+            $('sshPasswordRow').style.display = $('sshAuth').value === 'password' ? '' : 'none';
+            $('sshKeyRows').style.display = $('sshAuth').value === 'key' ? '' : 'none';
+        };
+        $('sshEnabled').addEventListener('change', show);
+        $('sshAuth').addEventListener('change', show);
+        show();
+    }
+
+    function secrets() {
+        return {
+            password: $('password').value, passwordChanged,
+            sshPassword: $('sshPassword').value, sshPasswordChanged,
+            sshPassphrase: $('sshPassphrase').value, sshPassphraseChanged,
+        };
     }
 
     function buttons() {
@@ -140,7 +188,7 @@
         test.addEventListener('click', () => {
             showResult(null, 'Connecting…');
             test.disabled = true;
-            vscode.postMessage({ type: 'test', def: collect(), password: $('password').value, passwordChanged });
+            vscode.postMessage({ type: 'test', def: collect(), ...secrets() });
         });
         cancel.addEventListener('click', () => vscode.postMessage({ type: 'cancel' }));
         b.append(test, el('span', { className: 'spacer' }), cancel, save);
@@ -160,6 +208,11 @@
             readOnly: $('readOnly').checked,
             production: $('production').checked,
             ssl: { mode: $('sslMode').value, ca: $('sslCa').value, cert: $('sslCert').value, key: $('sslKey').value },
+            ssh: {
+                enabled: $('sshEnabled').checked, host: $('sshHost').value, port: $('sshPort').value,
+                user: $('sshUser').value, auth: $('sshAuth').value, keyFile: $('sshKeyFile').value,
+                savePassword: $('sshSave').checked,
+            },
             schemaFilter: $('schemaFilter').value,
             connectTimeout: $('connectTimeout').value,
             initSql: $('initSql').value,
@@ -175,7 +228,7 @@
 
     form.addEventListener('submit', e => {
         e.preventDefault();
-        vscode.postMessage({ type: 'save', def: collect(), password: $('password').value, passwordChanged });
+        vscode.postMessage({ type: 'save', def: collect(), ...secrets() });
     });
 
     window.addEventListener('message', e => {

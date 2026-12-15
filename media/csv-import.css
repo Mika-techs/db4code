@@ -1,0 +1,91 @@
+body {
+    overflow: hidden;
+}
+
+#app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    padding: 0 12px;
+    box-sizing: border-box;
+}
+
+.title {
+    padding: 8px 0 4px;
+    font-weight: 600;
+}
+
+.bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+    padding: 6px 0;
+}
+
+.field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.field-label {
+    color: var(--vscode-descriptionForeground, #999);
+}
+
+input.num {
+    width: 80px;
+}
+
+.mapping {
+    max-height: 35vh;
+    overflow: auto;
+    border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+}
+
+.map-table {
+    border-collapse: collapse;
+}
+
+.map-table th {
+    text-align: left;
+    padding: 2px 12px 2px 0;
+    color: var(--vscode-descriptionForeground, #999);
+}
+
+.map-table td {
+    padding: 2px 12px 2px 0;
+}
+
+.map-table td.type {
+    color: var(--vscode-descriptionForeground, #999);
+    font-family: var(--vscode-editor-font-family, monospace);
+}
+
+.section {
+    padding-top: 6px;
+    color: var(--vscode-descriptionForeground, #999);
+}
+
+.grid-host {
+    flex: 1;
+    min-height: 120px;
+    border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+}
+
+.footer {
+    border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+}
+
+.status {
+    color: var(--vscode-descriptionForeground, #999);
+}
+
+.errors {
+    max-height: 20vh;
+    overflow: auto;
+    margin: 0 0 8px;
+    white-space: pre-wrap;
+    color: var(--vscode-errorForeground, #f48771);
+    user-select: text;
+}

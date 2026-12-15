@@ -79,3 +79,11 @@ test('statementAt picks the statement at or just before the cursor', () => {
     assert.strictEqual(statementAt(st, sql.indexOf('SELECT 2') + 9, sql).text, 'SELECT 2');
     assert.strictEqual(statementAt(st, sql.indexOf('\n\n') + 1, sql), null); // blank line between statements
 });
+
+test('executable comments are statements (mysqldump output)', () => {
+    const { split: sp } = require('../src/splitter');
+    const { lex: l } = require('../src/dialect/mysql');
+    const text = '/*!40101 SET NAMES utf8mb4 */;\n/* plain */;\n/*M!100616 SET NOTE_VERBOSITY=0 */;\nSELECT 1;';
+    assert.deepStrictEqual(sp(text, l).map(s => s.text), ['/*!40101 SET NAMES utf8mb4 */',
+        '/*M!100616 SET NOTE_VERBOSITY=0 */', 'SELECT 1']);
+});

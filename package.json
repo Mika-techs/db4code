@@ -330,6 +330,36 @@
                 "command": "db4code.dropObject",
                 "title": "Drop…",
                 "category": "DB4Code"
+            },
+            {
+                "command": "db4code.exportData",
+                "title": "Export Data…",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.dumpSchema",
+                "title": "Dump to SQL File…",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.importData",
+                "title": "Import Data from CSV…",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.runSqlFile",
+                "title": "Run SQL File…",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.importIntellij",
+                "title": "Import from IntelliJ (dataSources.xml)…",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.results.export",
+                "title": "Export…",
+                "category": "DB4Code"
             }
         ],
         "menus": {
@@ -505,6 +535,22 @@
                 {
                     "command": "db4code.dropObject",
                     "when": "false"
+                },
+                {
+                    "command": "db4code.exportData",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.dumpSchema",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.importData",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.results.export",
+                    "when": "false"
                 }
             ],
             "view/title": [
@@ -532,6 +578,11 @@
                     "command": "db4code.showOutput",
                     "when": "view == db4code.explorer",
                     "group": "more@2"
+                },
+                {
+                    "command": "db4code.importIntellij",
+                    "when": "view == db4code.explorer",
+                    "group": "more@1"
                 }
             ],
             "view/item/context": [
@@ -634,6 +685,26 @@
                     "command": "db4code.dropObject",
                     "when": "view == db4code.explorer && viewItem =~ /^(schema|table|view|procedure|function|trigger|event)$/",
                     "group": "9_danger@2"
+                },
+                {
+                    "command": "db4code.exportData",
+                    "when": "view == db4code.explorer && viewItem =~ /^(table|view)$/",
+                    "group": "7_data@1"
+                },
+                {
+                    "command": "db4code.importData",
+                    "when": "view == db4code.explorer && viewItem == table",
+                    "group": "7_data@2"
+                },
+                {
+                    "command": "db4code.dumpSchema",
+                    "when": "view == db4code.explorer && viewItem =~ /^(schema|table|view)$/",
+                    "group": "7_data@3"
+                },
+                {
+                    "command": "db4code.runSqlFile",
+                    "when": "view == db4code.explorer && (viewItem =~ /^connection-(connected|disconnected)/ || viewItem == schema)",
+                    "group": "7_data@4"
                 }
             ],
             "editor/title": [
@@ -735,6 +806,11 @@
                     "command": "db4code.table.submit",
                     "when": "webviewId == 'db4code.tableEditor' && webviewSection == 'grid' && editable",
                     "group": "4_submit@2"
+                },
+                {
+                    "command": "db4code.results.export",
+                    "when": "webviewId == 'db4code.results' && webviewSection == 'grid'",
+                    "group": "1_copy@3"
                 }
             ],
             "db4code.results.copyAs": [
@@ -765,6 +841,13 @@
                 {
                     "command": "db4code.results.copyAs.sql-in",
                     "group": "2_sql@6"
+                }
+            ],
+            "explorer/context": [
+                {
+                    "command": "db4code.runSqlFile",
+                    "when": "resourceExtname == .sql",
+                    "group": "db4code@1"
                 }
             ]
         },
@@ -918,6 +1001,7 @@
     },
     "dependencies": {
         "mysql2": "^3.26.6",
-        "sql-formatter": "15.10.0"
+        "sql-formatter": "15.10.0",
+        "ssh2": "1.17.0"
     }
 }

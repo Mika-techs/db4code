@@ -244,7 +244,10 @@ Each area lists what it must do and the **acceptance** check for "done".
 | `src/designer.js` | table designer tab (host side) |
 | `src/erd.js`, `src/erd-model.js` | ER diagram tab (host side) and what it shows (pure) |
 | `src/dialect/mysql-ddl.js` | table model, ALTER / CREATE TABLE generation, DROP / TRUNCATE (MySQL) |
-| `src/export/*.js` | CSV, JSON, SQL, Markdown writers (streaming) |
+| `src/export/*.js` | CSV, JSON, SQL, Markdown writers, file output, streaming export, dump |
+| `src/csv.js`, `src/csv-import-panel.js` | CSV parser and import (pure), import tab |
+| `src/sqlfile.js` | Run SQL File, in chunks |
+| `src/ssh.js` | SSH tunnel |
 | `src/history.js` | query history store |
 | `media/grid.js`, `media/grid.css` | virtual grid, shared by results, table editor and import preview |
 | `media/results.js`, `media/table-editor.js`, `media/designer.js`, `media/erd.js`, `media/connection.js` | webviews |
@@ -359,7 +362,8 @@ Times are rough, assuming Claude writes the code and the user tests between mile
    completion) and one control connection for `KILL QUERY`.
 8. **Console files:** new consoles are `.sql` files in the extension's global storage
    (`consoles/<connection>-<id>/console[_N].sql`). Bindings of files to connection and schema live in `globalState`.
-9. **SSH in the dialog:** the connection model has the SSH fields from M1 on; the dialog and the tunnel come in M6.
+9. **SSH in the dialog:** the connection model has the SSH fields from M1 on; the dialog and the tunnel came in M6
+   (decision 43).
 10. **Empty passwords:** SecretStorage reads an empty string back as "nothing stored", so a saved empty password is
     stored as a marker and read back as `''`.
 11. **verify-full:** mysql2 ignores `checkServerIdentity` and checks the host name only with `ssl.verifyIdentity`,
@@ -488,3 +492,42 @@ Times are rough, assuming Claude writes the code and the user tests between mile
     current theme) or PNG (the SVG drawn on a canvas at 2×, at most 16 000 px a side). elkjs 0.12.2 is vendored as
     `media/vendor/elk.bundled.js` with its EPL-2.0 license. Measured (2026-12-15): 150 tables lay out in about
     0.2 s in VS Code.
+39. **Export (M6)** (Export Data… on a table or view, Export… in the results grid) streams the rows on a connection of
+    its own; the driver connection pauses while the file catches up, so a million rows never sit in memory. Formats:
+    CSV (separator, header, quote every value or only where needed, CRLF), JSON (an array of objects; numbers as the
+    server's digits; a repeated column name gets a suffix), SQL INSERT statements (rows per statement) and Markdown.
+    Bytes are written as `0x…` hex (SQL: `X'…'`). Encodings: UTF-8, UTF-8 with BOM (Excel), ISO-8859-1 (characters
+    it lacks become `?`). The choices are remembered. A result of a plain SELECT is run again in full with its sort
+    and filter; other results export the rows they hold.
+40. **Dump to SQL File…** (schema, tables): built in, or with mysqldump / mariadb-dump when it is on the PATH and
+    chosen. The built-in dump writes `SET NAMES`, `FOREIGN_KEY_CHECKS = 0`, then per table `DROP TABLE IF EXISTS`
+    (optional), `SHOW CREATE TABLE` and the data as INSERT batches, then views, then routines, triggers and events
+    in `DELIMITER ;;` blocks. Schema names are taken out, so the file restores into any schema; DEFINER clauses stay
+    as the server wrote them. mysqldump gets the password in a private temporary defaults file that is removed
+    afterwards, never on its command line; the SSL mode is passed on (MariaDB's tool has other flags),
+    `--column-statistics=0` is added against MariaDB, and through an SSH tunnel it connects to a local port forward
+    (verify-full becomes verify-ca there, since the certificate does not name 127.0.0.1).
+41. **Run SQL File…** (connection or schema in the explorer, or a .sql file in the file explorer) reads the file in
+    1 MB pieces and runs each complete statement; the rest waits for the next piece, and a `DELIMITER` in effect at
+    the cut is carried over. MySQL's executable comments (`/*! … */`, MariaDB `/*M! … */`) count as statements,
+    since mysqldump writes `SET` statements and triggers that way. On an error it asks Continue / Continue on All
+    Errors / Stop and names the line. A production connection is asked about first; a read-only one refuses
+    changing statements. The summary goes to the Output tab of the results panel.
+42. **Import Data from CSV…** (table) opens an import tab: the separator and a header row are guessed from the first
+    64 KB, table columns are mapped to CSV fields by header name (else by position), auto-increment and generated
+    columns are left out, and the first 20 rows are previewed in the grid as the table will get them. Rows go in as
+    parameterized multi-row INSERTs (at most 65 535 placeholders per statement), each batch committed on its own. A
+    failing batch is tried again row by row: "skip" goes on and lists the failing lines (up to 100), "stop" ends at
+    the first failing row, keeping the rows before it. Values are not converted: the server decides (a decimal
+    comma fails, with the line named). Production connections are asked about; read-only ones refuse.
+43. **SSH tunnel** (ssh2, without its optional native modules): one SSH client per live connection; every database
+    connection gets its own forwarded channel as its socket, so TLS still checks the database host name, and each
+    connect attempt opens a new channel (SSL "preferred" may try twice). Authentication: password, private key file
+    (a passphrase is asked once when the key is encrypted and none is stored) or the SSH agent. Passwords and
+    passphrases live in SecretStorage. The server's host key is trusted on first use after the user compares the
+    fingerprint; it is kept per host and port, and a different key later is shown as a warning and refused unless
+    accepted again.
+44. **Import from IntelliJ** reads `.idea/dataSources.xml` and `dataSources.local.xml` with a small tolerant reader:
+    MySQL and MariaDB JDBC URLs give host, port and schema (and `sslMode` / `useSSL`), the local file gives the user
+    and the introspected schemas (as the schema filter). Passwords are not in these files and are asked on the
+    first connect. SSH settings live in the IDE, not the project, and are not imported.

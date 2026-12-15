@@ -29,6 +29,10 @@
   **Truncate…** and **Drop…** in the explorer ask with a modal that names the objects. **ER Diagram** on a schema
   or tables: ELK layout, draggable tables with saved positions, zoom and pan, column details, highlighted
   neighbours, virtual relations for schemas without foreign keys, export as SVG or PNG.
+- Data in and out (M6): **Export Data…** / results **Export…** to CSV, JSON, SQL INSERTs or Markdown, streamed;
+  **Dump to SQL File…** built in or with mysqldump; **Import Data from CSV…** with column mapping, preview and
+  error handling; **Run SQL File…** for files of any size with progress; **SSH tunnel** (password, key or agent,
+  host key check) in the connection dialog; **Import from IntelliJ** (`.idea/dataSources.xml`).
 - `F5` runs the whole SQL file. "Run" / "Explain" lenses show in every SQL file; the first Run in a file without a
   connection asks for one. Clicking the connection in the status bar starts with the schemas of that connection.
 

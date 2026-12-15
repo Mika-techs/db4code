@@ -5,7 +5,15 @@
 const vscode = require('vscode');
 const fs = require('fs');
 const path = require('path');
-const { ConnectionStore, parseDatabaseClientConfig, schemaVisible } = require('./connections');
+const {
+    ConnectionStore, parseDatabaseClientConfig, parseIntellijDataSources, schemaVisible,
+} = require('./connections');
+const { FORMATS: EXPORT_FORMATS, EXTENSIONS, createWriter } = require('./export/writers');
+const { Output, ENCODINGS } = require('./export/output');
+const { exportQuery } = require('./export/run');
+const { dumpSchema, findDumpTool, runDumpTool } = require('./export/dump');
+const { runSqlFile } = require('./sqlfile');
+const { openCsvImport } = require('./csv-import-panel');
 const { getDialect } = require('./dialect');
 const { Session } = require('./session');
 const { MetadataCache } = require('./metadata');
@@ -27,6 +35,8 @@ const { openTableEditor, activeTableEditor, tableEditorsOf, VIEW_TYPE: TABLE_VIE
 
 const BINDINGS_KEY = 'db4code.bindings';
 const PARAMS_KEY = 'db4code.paramValues';
+const HOST_KEYS_KEY = 'db4code.sshHostKeys';
+const EXPORT_KEY = 'db4code.exportOptions';
 const DDL_SCHEME = 'db4code-ddl';
 const VALUE_SCHEME = 'db4code-value';
 const DDL_KINDS = new Set(['create', 'alter', 'drop', 'rename', 'truncate']);
@@ -125,6 +135,8 @@ class Extension {
             const session = new Session(def, dialect, {
                 secret: kind => this.store.secret(kind, id),
                 askPassword: d => this.askPassword(d),
+                askSecret: (kind, d) => this.askSshSecret(kind, d),
+                verifyHostKey: (d, fp) => this.verifyHostKey(d, fp),
                 log: line => this.log(line),
             });
             session.on('status', () => {
@@ -161,6 +173,49 @@ class Extension {
             await this.store.storeSecret('password', def.id, pw);
         }
         return pw;
+    }
+
+    async askSshSecret(kind, def) {
+        const v = await vscode.window.showInputBox({
+            password: true,
+            ignoreFocusOut: true,
+            title: `SSH tunnel of "${def.name}"`,
+            prompt: kind === 'sshPassphrase' ? `Passphrase of ${def.ssh.keyFile}`
+                : `SSH password for ${def.ssh.user}@${def.ssh.host}`,
+        });
+        if (v !== undefined && def.ssh.savePassword && this.store.get(def.id)) {
+            await this.store.storeSecret(kind, def.id, v);
+        }
+        return v;
+    }
+
+    /**
+     * Trust on first use: the first fingerprint of an SSH server is shown and kept after the user accepts it; a
+     * different one later is shown as a warning and refused unless accepted again.
+     */
+    async verifyHostKey(def, fp) {
+        const key = `${def.ssh.host}:${def.ssh.port}`;
+        const known = this.context.globalState.get(HOST_KEYS_KEY) || {};
+        if (known[key] === fp) {
+            return true;
+        }
+        const changed = known[key] !== undefined;
+        const pick = await vscode.window.showWarningMessage(
+            changed ? `The SSH host key of ${key} has changed.` : `First connection to the SSH server ${key}.`,
+            {
+                modal: true,
+                detail: changed
+                    ? `Known: ${known[key]}\nNow: ${fp}\n\nUnless the server was set up again, someone may be ` +
+                      'intercepting the connection.'
+                    : `Host key fingerprint:\n${fp}\n\nCompare it with the server's ` +
+                      '(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) before trusting it.',
+            },
+            changed ? 'Trust New Key' : 'Trust');
+        if (!pick) {
+            return false;
+        }
+        await this.context.globalState.update(HOST_KEYS_KEY, { ...known, [key]: fp });
+        return true;
     }
 
     scheduleTreeRefresh() {
@@ -704,6 +759,8 @@ class Extension {
             await this.copyAs(msg);
         } else if (msg.type === 'openValue') {
             await this.openValue(msg.cell, msg.column, msg.row);
+        } else if (msg.type === 'exportResult') {
+            await this.exportResult(msg.resultId);
         } else if (msg.type === 'fetchMore') {
             await this.refetch(msg.resultId, true);
         } else if (msg.type === 'refetch') {
@@ -1019,6 +1076,383 @@ class Extension {
         }
     }
 
+    // ---------------------------------------------------------------- export, dump, import, run file
+
+    /** Asks for format, its options and the target file; null when cancelled. Choices are remembered. */
+    async askExport(baseName) {
+        const last = { format: 'csv', separator: ',', header: true, quoteAll: false, encoding: 'utf8',
+            batchSize: 100, ...(this.context.globalState.get(EXPORT_KEY) || {}) };
+        const pickOne = async (placeHolder, items, current) => {
+            const list = items.map(([id, label]) => ({ label, id, description: id === current ? 'last used' : '' }));
+            const sorted = [...list.filter(i => i.id === current), ...list.filter(i => i.id !== current)];
+            const p = await vscode.window.showQuickPick(sorted, { placeHolder });
+            return p ? p.id : undefined;
+        };
+        const o = { ...last };
+        o.format = await pickOne('Export format', Object.entries(EXPORT_FORMATS), last.format);
+        if (!o.format) {
+            return null;
+        }
+        if (o.format === 'csv') {
+            o.separator = await pickOne('CSV separator', [[',', 'Comma ,'], [';', 'Semicolon ; (German Excel)'],
+                ['\t', 'Tab'], ['|', 'Pipe |']], last.separator);
+            if (o.separator === undefined) {
+                return null;
+            }
+            const toggles = await vscode.window.showQuickPick([
+                { label: 'Header row', id: 'header', picked: last.header },
+                { label: 'Quote every value', id: 'quoteAll', picked: last.quoteAll },
+            ], { placeHolder: 'CSV options', canPickMany: true });
+            if (!toggles) {
+                return null;
+            }
+            o.header = toggles.some(t => t.id === 'header');
+            o.quoteAll = toggles.some(t => t.id === 'quoteAll');
+        }
+        if (o.format === 'sql') {
+            const n = await vscode.window.showInputBox({ title: 'Rows per INSERT statement',
+                value: String(last.batchSize), validateInput: v => (/^\d+$/.test(v) && Number(v) > 0 ? null
+                    : 'A whole number above 0') });
+            if (n === undefined) {
+                return null;
+            }
+            o.batchSize = Number(n);
+        }
+        o.encoding = o.format === 'json' ? 'utf8' : await pickOne('Encoding', Object.entries(ENCODINGS), last.encoding);
+        if (!o.encoding) {
+            return null;
+        }
+        const folder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
+        const name = `${baseName.replace(/[\\/:*?"<>|]+/g, '_')}.${EXTENSIONS[o.format]}`;
+        const target = await vscode.window.showSaveDialog({
+            defaultUri: folder ? vscode.Uri.joinPath(folder.uri, name) : undefined, saveLabel: 'Export',
+        });
+        if (!target || target.scheme !== 'file') {
+            return null;
+        }
+        await this.context.globalState.update(EXPORT_KEY, o);
+        return { ...o, file: target.fsPath };
+    }
+
+    /** Streams the rows of `sql` into a file, on a connection of its own, with a cancellable progress. */
+    async exportRows(def, schema, sql, baseName, target) {
+        const o = await this.askExport(baseName);
+        if (!o) {
+            return;
+        }
+        const { session } = this.live(def.id);
+        const key = `db4code-export:${Date.now()}`;
+        const out = new Output(o.file, o.encoding);
+        const started = Date.now();
+        try {
+            const res = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+                title: `Exporting ${baseName}`, cancellable: true }, (progress, token) => {
+                token.onCancellationRequested(() => session.cancel(key).catch(() => {}));
+                return exportQuery({ session, key, schema, sql, format: o.format, out,
+                    options: { ...o, target: target || session.dialect.quoteIdent(baseName) },
+                    onProgress: n => progress.report({ message: `${n} rows` }) });
+            });
+            await out.close();
+            this.log(`${def.name}: exported ${res.rows} rows to ${o.file} in ${Date.now() - started} ms`);
+            const open = await vscode.window.showInformationMessage(
+                `Exported ${res.rows} row${res.rows === 1 ? '' : 's'} to ${path.basename(o.file)}.`, 'Open');
+            if (open) {
+                await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(o.file));
+            }
+        } catch (err) {
+            await out.close().catch(() => {});
+            const d = session.dialect.describeError(err);
+            if (!d.cancelled) {
+                vscode.window.showErrorMessage(`Export failed: ${d.message}`);
+            } else {
+                vscode.window.setStatusBarMessage('Export cancelled.', 4000);
+            }
+        } finally {
+            await session.closeConsole(key).catch(() => {});
+        }
+    }
+
+    exportTable(node) {
+        const def = this.defOf(node);
+        const d = this.live(def.id).session.dialect;
+        return this.exportRows(def, node.schema, d.selectFrom(node.schema, node.name), node.name,
+            d.quoteIdent(node.name));
+    }
+
+    /** A result tab: a plain SELECT runs again in full (with its sort and filter); anything else exports its rows. */
+    async exportResult(resultId) {
+        const r = this.results.store.get(resultId);
+        if (!r || !r.spec) {
+            return;
+        }
+        const def = this.store.get(r.spec.connectionId);
+        if (!def) {
+            return;
+        }
+        const d = this.live(def.id).session.dialect;
+        const start = r.events[0];
+        const tables = [...new Set(start.columns.map(c => c.table).filter(Boolean))];
+        const base = tables.length === 1 ? tables[0] : 'result';
+        const full = d.pageQuery(r.spec.sql, { limit: Number.MAX_SAFE_INTEGER, orderBy: r.spec.orderBy,
+            where: r.spec.where });
+        if (full) {
+            await this.exportRows(def, r.spec.schema, full, base, d.quoteIdent(base));
+            return;
+        }
+        const o = await this.askExport(base);
+        if (!o) {
+            return;
+        }
+        const rows = r.events.filter(e => e.type === 'rows').flatMap(e => e.rows).map(row => row.map(c => {
+            if (c && typeof c === 'object' && c.bin) {
+                return this.blobs.get(c.ref) || Buffer.from(c.hex, 'hex');
+            }
+            return c;
+        }));
+        const out = new Output(o.file, o.encoding);
+        const w = createWriter(o.format, start.columns, { ...o, target: d.quoteIdent(base) }, d);
+        await out.write(w.start());
+        await out.write(w.rows(rows));
+        await out.write(w.end());
+        await out.close();
+        vscode.window.setStatusBarMessage(`Exported ${rows.length} rows to ${path.basename(o.file)}.`, 5000);
+    }
+
+    /** Dumps a schema or the selected tables: built in, or with mysqldump when it is installed and chosen. */
+    async dump(node, nodes) {
+        const def = this.defOf(node);
+        const tables = node.kind === 'schema' ? null : this.nodesOf(node, nodes)
+            .filter(n => (n.kind === 'table' || n.kind === 'view') && n.schema === node.schema).map(n => n.name);
+        const tool = findDumpTool();
+        let useTool = false;
+        if (tool) {
+            const pick = await vscode.window.showQuickPick([
+                { label: 'Built-in', description: 'DDL and INSERT statements written by DB4Code', id: 'builtin' },
+                { label: tool.command, description: 'the installed tool', id: 'tool' },
+            ], { placeHolder: 'Dump with' });
+            if (!pick) {
+                return;
+            }
+            useTool = pick.id === 'tool';
+        }
+        let options = { data: true, drop: true, programs: true, batchSize: 100 };
+        if (!useTool) {
+            const picked = await vscode.window.showQuickPick([
+                { label: 'Data', id: 'data', picked: true },
+                { label: 'DROP before CREATE', id: 'drop', picked: true },
+                { label: tables ? 'Triggers of these tables' : 'Routines, triggers and events', id: 'programs',
+                    picked: true },
+            ], { placeHolder: 'Include', canPickMany: true });
+            if (!picked) {
+                return;
+            }
+            options = { ...options, data: false, drop: false, programs: false };
+            for (const p of picked) {
+                options[p.id] = true;
+            }
+        }
+        const folder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
+        const name = `${node.schema}${tables && tables.length === 1 ? '.' + tables[0] : ''}.sql`;
+        const target = await vscode.window.showSaveDialog({
+            defaultUri: folder ? vscode.Uri.joinPath(folder.uri, name) : undefined, saveLabel: 'Dump',
+            filters: { SQL: ['sql'] },
+        });
+        if (!target || target.scheme !== 'file') {
+            return;
+        }
+        const { session } = this.live(def.id);
+        const key = `db4code-dump:${Date.now()}`;
+        const started = Date.now();
+        try {
+            await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+                title: `Dumping ${node.schema}`, cancellable: true }, async (progress, token) => {
+                if (useTool) {
+                    await session.connect();
+                    let host = def.host;
+                    let port = def.port;
+                    let ssl = def.ssl;
+                    let local = null;
+                    if (def.ssh.enabled) {
+                        local = await (await session.sshTunnel()).listen(def.host, def.port);
+                        host = '127.0.0.1';
+                        port = local.port;
+                        // the certificate names the database host, not 127.0.0.1
+                        ssl = ssl.mode === 'verify-full' ? { ...ssl, mode: 'verify-ca' } : ssl;
+                    }
+                    try {
+                        await runDumpTool({ tool, dialect: session.dialect, password: await session.resolvePassword(),
+                            file: target.fsPath, conn: { host, port, user: def.user, ssl, schema: node.schema, tables,
+                                mariadbServer: session.flavor === 'mariadb' },
+                            onCancel: kill => token.onCancellationRequested(kill) });
+                    } finally {
+                        if (local) {
+                            local.close();
+                        }
+                    }
+                    return;
+                }
+                const out = new Output(target.fsPath, 'utf8');
+                let cancelled = false;
+                token.onCancellationRequested(() => {
+                    cancelled = true;
+                    session.cancel(key).catch(() => {});
+                });
+                try {
+                    await dumpSchema({ session, key, schema: node.schema, tables, options, out,
+                        isCancelled: () => cancelled, onProgress: t => progress.report({ message: t }) });
+                } finally {
+                    await out.close();
+                }
+            });
+            this.log(`${def.name}: dumped ${node.schema} to ${target.fsPath} in ${Date.now() - started} ms`);
+            const open = await vscode.window.showInformationMessage(`Dumped ${node.schema} to ` +
+                `${path.basename(target.fsPath)}.`, 'Open');
+            if (open) {
+                await vscode.commands.executeCommand('vscode.open', target);
+            }
+        } catch (err) {
+            if (!(err && err.userCancelled) && !session.dialect.describeError(err).cancelled) {
+                vscode.window.showErrorMessage(`Dump failed: ${session.dialect.describeError(err).message}`);
+            }
+        } finally {
+            await session.closeConsole(key).catch(() => {});
+        }
+    }
+
+    async importData(node) {
+        const def = this.defOf(node);
+        if (def.readOnly) {
+            vscode.window.showWarningMessage(`"${def.name}" is a read-only connection.`);
+            return;
+        }
+        const picked = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: 'Import',
+            filters: { 'CSV files': ['csv', 'tsv', 'txt'], 'All files': ['*'] } });
+        if (picked && picked[0]) {
+            openCsvImport(this, def, node.schema, node.name, picked[0].fsPath);
+        }
+    }
+
+    /**
+     * Runs a .sql file statement by statement on a connection of its own. From the explorer: on that connection
+     * and schema; from a file: asks for them.
+     */
+    async runFile(arg) {
+        let def;
+        let schema;
+        let uri = arg instanceof vscode.Uri ? arg : null;
+        if (arg && arg.connId) {
+            def = this.defOf(arg);
+            schema = arg.schema || def.database;
+        } else {
+            def = await this.pickConnection('Run the SQL file on');
+            if (!def) {
+                return;
+            }
+            schema = await this.pickSchema(def);
+            if (schema === undefined) {
+                return;
+            }
+        }
+        if (!uri) {
+            const picked = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: 'Run',
+                filters: { 'SQL files': ['sql'], 'All files': ['*'] } });
+            uri = picked && picked[0];
+        }
+        if (!uri || uri.scheme !== 'file') {
+            return;
+        }
+        const name = path.basename(uri.fsPath);
+        if (def.production) {
+            const go = await vscode.window.showWarningMessage(`Run ${name} on "${def.name}"?`,
+                { modal: true, detail: `"${def.name}" is a production connection.` }, 'Run');
+            if (go !== 'Run') {
+                return;
+            }
+        }
+        const { session } = this.live(def.id);
+        const key = `db4code-file:${Date.now()}`;
+        let continueAll = false;
+        let cancelled = false;
+        const started = Date.now();
+        await this.results.reveal();
+        const message = (level, text, line) => this.results.post({ type: 'message', level, text, line,
+            uri: uri.toString(), time: new Date().toLocaleTimeString() });
+        try {
+            const res = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+                title: `Running ${name}`, cancellable: true }, (progress, token) => {
+                token.onCancellationRequested(() => {
+                    cancelled = true;
+                    session.cancel(key).catch(() => {});
+                });
+                let lastPct = 0;
+                return runSqlFile({
+                    session, key, schema: schema || undefined, file: uri.fsPath,
+                    isCancelled: () => cancelled,
+                    onProgress: n => {
+                        const pct = n.total ? Math.floor(n.bytes / n.total * 100) : 100;
+                        progress.report({ increment: pct - lastPct, message: `${n.statements} statements` });
+                        lastPct = pct;
+                    },
+                    onError: async e => {
+                        message('error', `${e.message}\n${firstLine(e.statement.text)}`, e.line);
+                        if (continueAll) {
+                            return 'continue';
+                        }
+                        const pick = await vscode.window.showWarningMessage(
+                            `${name}, line ${e.line + 1}: ${e.message}`, { modal: true },
+                            'Continue', 'Continue on All Errors');
+                        continueAll = pick === 'Continue on All Errors';
+                        return pick ? 'continue' : 'stop';
+                    },
+                    logSql: (sql, ms) => {
+                        if (config().log === 'all') {
+                            this.log(`${def.name} (${ms} ms): ${sql}`);
+                        }
+                    },
+                });
+            });
+            const secs = ((Date.now() - started) / 1000).toFixed(1);
+            const text = `${name}: ${res.statements} statement${res.statements === 1 ? '' : 's'} ran in ${secs} s` +
+                (res.failed ? `, ${res.failed} failed` : '') + (res.stopped ? ', stopped' : '') +
+                (res.cancelled ? ', cancelled' : '') + '.';
+            message(res.failed ? 'error' : 'info', text);
+            this.log(`${def.name}: ${text}`);
+            vscode.window.setStatusBarMessage(text, 6000);
+        } finally {
+            await session.closeConsole(key).catch(() => {});
+            this.schemaChanged(def.id);
+        }
+    }
+
+    async importIntellij() {
+        const picked = await vscode.window.showOpenDialog({ canSelectMany: false, canSelectFolders: false,
+            openLabel: 'Import', filters: { 'IntelliJ data sources': ['xml'] },
+            title: 'Select .idea/dataSources.xml' });
+        if (!picked || !picked[0]) {
+            return;
+        }
+        const file = picked[0].fsPath;
+        const local = path.join(path.dirname(file), 'dataSources.local.xml');
+        const found = parseIntellijDataSources(fs.readFileSync(file, 'utf8'),
+            fs.existsSync(local) ? fs.readFileSync(local, 'utf8') : '');
+        if (!found.length) {
+            vscode.window.showWarningMessage('No MySQL or MariaDB data sources found in that file.');
+            return;
+        }
+        const chosen = await vscode.window.showQuickPick(found.map(def => ({
+            label: def.name, description: `${def.user || '?'}@${def.host}:${def.port}${def.database ? '/' +
+                def.database : ''}`, picked: true, def,
+        })), { canPickMany: true, placeHolder: 'Connections to import (passwords are asked on first connect)' });
+        if (!chosen || !chosen.length) {
+            return;
+        }
+        for (const { def } of chosen) {
+            await this.store.save(def, {});
+        }
+        await this.connectionsChanged();
+        vscode.window.showInformationMessage(`Imported ${chosen.length} connection${chosen.length === 1 ? '' : 's'}.`);
+    }
+
     async deleteConnection(def) {
         const go = await vscode.window.showWarningMessage(`Delete connection "${def.name}"?`,
             { modal: true, detail: 'Its saved password is removed too. The databases are not touched.' }, 'Delete');
@@ -1124,6 +1558,7 @@ class Extension {
             store: this.store,
             workspaceAvailable: Boolean(this.wsFile),
             onSaved: def => this.connectionsChanged(def.id),
+            verifyHostKey: (d, fp) => this.verifyHostKey(d, fp),
         });
 
         const tree = this.tree = vscode.window.createTreeView('db4code.explorer',
@@ -1227,6 +1662,12 @@ class Extension {
             const selected = node.kind === 'table' || node.kind === 'view' ? list.map(n => n.name) : null;
             return openDiagram(this, this.defOf(node), node.schema, selected);
         });
+        reg('db4code.exportData', node => this.exportTable(node));
+        reg('db4code.dumpSchema', (node, nodes) => this.dump(node, nodes));
+        reg('db4code.importData', node => this.importData(node));
+        reg('db4code.runSqlFile', arg => this.runFile(arg));
+        reg('db4code.importIntellij', () => this.importIntellij());
+        reg('db4code.results.export', arg => menu(arg, { action: 'export' }));
         reg('db4code.truncateTable', (node, nodes) => this.destroy('truncate', node, nodes));
         reg('db4code.dropObject', (node, nodes) => this.destroy('drop', node, nodes));
         reg('db4code.openTable', node => openTableEditor(this, this.defOf(node), node.schema, node.name, node.kind));

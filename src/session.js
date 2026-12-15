@@ -4,6 +4,7 @@
 
 const { EventEmitter } = require('events');
 const { split } = require('./splitter');
+const { Tunnel } = require('./ssh');
 
 class Session extends EventEmitter {
     /**
@@ -13,6 +14,8 @@ class Session extends EventEmitter {
      * @param {(kind: string) => Promise<string|undefined>} opts.secret  stored secret of the given kind
      * @param {(def: object) => Promise<string|undefined>} [opts.askPassword]  asked when no password is stored
      * @param {(line: string) => void} [opts.log]
+     * @param {(kind: string, def: object) => Promise<string|undefined>} [opts.askSecret]  SSH password / passphrase
+     * @param {(def: object, fingerprint: string) => Promise<boolean>} [opts.verifyHostKey]  SSH host key check
      */
     constructor(def, dialect, opts) {
         super();
@@ -30,6 +33,61 @@ class Session extends EventEmitter {
         this.serverVersion = '';
         this.flavor = '';
         this.disconnects = 0; // lets the explorer collapse the node, so it does not reconnect right away
+        this.tunnel = null;
+        this.tunnelPromise = null;
+    }
+
+    /** The SSH tunnel of this connection, connected on first use. */
+    async sshTunnel() {
+        if (this.tunnel && this.tunnel.client) {
+            return this.tunnel;
+        }
+        if (!this.tunnelPromise) {
+            this.tunnelPromise = this.openTunnel().finally(() => {
+                this.tunnelPromise = null;
+            });
+        }
+        return this.tunnelPromise;
+    }
+
+    async openTunnel() {
+        const ssh = this.def.ssh;
+        const secret = async kind => {
+            let v = ssh.savePassword ? await this.opts.secret(kind) : undefined;
+            if (v === undefined && this.opts.askSecret) {
+                v = await this.opts.askSecret(kind, this.def);
+                if (v === undefined) {
+                    throw Object.assign(new Error('SSH login cancelled'), { userCancelled: true });
+                }
+            }
+            return v;
+        };
+        const verifyHostKey = fp => (this.opts.verifyHostKey ? this.opts.verifyHostKey(this.def, fp)
+            : Promise.resolve(false));
+        const o = { verifyHostKey, timeoutMs: this.def.connectTimeout * 1000 };
+        if (ssh.auth === 'password') {
+            o.password = await secret('sshPassword');
+        } else if (ssh.auth === 'key') {
+            o.passphrase = ssh.savePassword ? await this.opts.secret('sshPassphrase') : undefined;
+        }
+        if (this.tunnel) {
+            this.tunnel.close();
+        }
+        let t = new Tunnel(ssh, o);
+        try {
+            await t.connect();
+        } catch (err) {
+            // an encrypted key without a stored passphrase: ask once
+            if (ssh.auth !== 'key' || o.passphrase !== undefined || !/passphrase/i.test(err.message) ||
+                !this.opts.askSecret) {
+                throw err;
+            }
+            o.passphrase = await secret('sshPassphrase');
+            t = new Tunnel(ssh, o);
+            await t.connect();
+        }
+        this.tunnel = t;
+        return t;
     }
 
     setStatus(status, error) {
@@ -61,7 +119,10 @@ class Session extends EventEmitter {
 
     async open(database) {
         const d = this.def;
+        // a fresh channel per attempt: "preferred" SSL may reconnect without TLS
+        const tunnel = d.ssh && d.ssh.enabled ? await this.sshTunnel() : null;
         const conn = await this.dialect.connect({
+            openStream: tunnel ? () => tunnel.forward(d.host, d.port) : undefined,
             host: d.host,
             port: d.port,
             user: d.user,
@@ -315,22 +376,38 @@ class Session extends EventEmitter {
         this.meta = null;
         this.control = null;
         await Promise.all(all.map(conn => conn.close().catch(() => conn.destroy())));
+        if (this.tunnel) {
+            this.tunnel.close();
+            this.tunnel = null;
+        }
         this.disconnects++;
         this.setStatus('disconnected');
     }
 }
 
-/** Opens and closes one connection to report version, cipher and time; used by Test Connection. */
-async function testConnection(def, password, dialect) {
+/**
+ * Opens and closes one connection to report version, cipher and time; used by Test Connection.
+ * @param {object} [ssh]  `{ secrets: {sshPassword, sshPassphrase}, askSecret, verifyHostKey }` for an SSH tunnel
+ */
+async function testConnection(def, password, dialect, ssh = {}) {
     const started = Date.now();
-    const s = new Session(def, dialect, { secret: async () => password });
+    const secrets = { password, ...(ssh.secrets || {}) };
+    const s = new Session(def, dialect, {
+        secret: async kind => secrets[kind], askSecret: ssh.askSecret, verifyHostKey: ssh.verifyHostKey,
+    });
     s.password = password || '';
-    const conn = await s.open(def.database);
     try {
-        const info = await dialect.serverInfo(conn);
-        return { ...info, ms: Date.now() - started };
+        const conn = await s.open(def.database);
+        try {
+            const info = await dialect.serverInfo(conn);
+            return { ...info, ms: Date.now() - started };
+        } finally {
+            await conn.close().catch(() => conn.destroy());
+        }
     } finally {
-        await conn.close().catch(() => conn.destroy());
+        if (s.tunnel) {
+            s.tunnel.close();
+        }
     }
 }
 

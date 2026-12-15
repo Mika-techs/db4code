@@ -9,7 +9,43 @@ const { split } = require('../../src/splitter');
 const { normalize } = require('../../src/connections');
 const { runStatements, fetchPage } = require('../../src/runner');
 const { rowIdentity, planChanges, submitPlan } = require('../../src/editing');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { Output } = require('../../src/export/output');
+const { exportQuery } = require('../../src/export/run');
+const { dumpSchema, findDumpTool, runDumpTool } = require('../../src/export/dump');
+const { runSqlFile } = require('../../src/sqlfile');
+const { importCsv } = require('../../src/csv');
 const { dockerAvailable, start, SERVERS, PASSWORD } = require('./docker');
+const net = require('net');
+const ssh2 = require('ssh2');
+
+/** A tiny SSH server: password "ssh-pw" for user "tunnel", forwards TCP channels; for testing the tunnel. */
+async function sshServer() {
+    const hostKey = ssh2.utils.generateKeyPairSync('ed25519').private;
+    const server = new ssh2.Server({ hostKeys: [hostKey] }, client => {
+        client.on('authentication', ctx => {
+            if (ctx.method === 'password' && ctx.username === 'tunnel' && ctx.password === 'ssh-pw') {
+                ctx.accept();
+            } else {
+                ctx.reject(['password']);
+            }
+        });
+        client.on('ready', () => {
+            client.on('tcpip', (accept, reject, info) => {
+                const sock = net.connect(info.destPort, info.destIP, () => {
+                    const ch = accept();
+                    ch.pipe(sock).pipe(ch);
+                });
+                sock.on('error', () => reject());
+            });
+        });
+        client.on('error', () => {});
+    });
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    return { port: server.address().port, close: () => server.close() };
+}
 
 const hasDocker = dockerAvailable();
 
@@ -361,6 +397,161 @@ for (const server of SERVERS) {
             await exec(dialect.dropStatement('table', 'fx', 'dz_new'));
             await exec(dialect.dropStatement('table', 'fx', 'dz2'));
             await assert.rejects(dialect.loadTableModel(db, 'fx', 'dz2'), /not found/);
+        });
+
+        await t.test('SSH tunnel: password login, host key check, TLS through the channel', async () => {
+            const sshd = await sshServer();
+            t.after(() => sshd.close());
+            const tunneled = normalize({ ...def, name: 'via ssh', ssh: { enabled: true, host: '127.0.0.1',
+                port: sshd.port, user: 'tunnel', auth: 'password' } });
+            const seen = [];
+            const s = new Session(tunneled, dialect, {
+                secret: async kind => ({ password: PASSWORD, sshPassword: 'ssh-pw' })[kind],
+                verifyHostKey: async (d, fp) => {
+                    seen.push(fp);
+                    return true;
+                },
+            });
+            try {
+                let rows = [];
+                await s.run('k', "SHOW SESSION STATUS LIKE 'Ssl_cipher'",
+                    { onColumns() {}, onRows: r => { rows = r; } });
+                assert.match(seen[0], /^SHA256:[A-Za-z0-9+/]{43}$/);
+                if (!server.name.startsWith('maria')) {
+                    assert.ok(rows[0][1], 'TLS is used inside the tunnel');
+                }
+                const tunnelPort = await s.tunnel.listen(def.host, def.port);
+                const viaPort = new Session(normalize({ ...def, port: tunnelPort.port }), dialect,
+                    { secret: async () => PASSWORD });
+                await viaPort.run('k', 'SELECT 1', { onColumns() {}, onRows() {} });
+                await viaPort.disconnect();
+            } finally {
+                await s.disconnect();
+            }
+            const refused = new Session(tunneled, dialect, {
+                secret: async kind => ({ password: PASSWORD, sshPassword: 'ssh-pw' })[kind],
+                verifyHostKey: async () => false,
+            });
+            await assert.rejects(refused.connect(), /host key/);
+            await refused.disconnect();
+            const wrong = new Session(tunneled, dialect, {
+                secret: async kind => ({ password: PASSWORD, sshPassword: 'nope' })[kind],
+                verifyHostKey: async () => true,
+            });
+            await assert.rejects(wrong.connect(), err => err.sshAuth === true && !/nope/.test(err.message));
+            await wrong.disconnect();
+            const info = await testConnection(tunneled, PASSWORD, dialect,
+                { secrets: { sshPassword: 'ssh-pw' }, verifyHostKey: async () => true });
+            assert.ok(info.version);
+        });
+
+        await t.test('export, dump, run SQL file and CSV import', async () => {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'db4code-it-'));
+            t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+            const exec = sql => session.change('m6', sql);
+            const rows = async (sql, key = 'm6read') => {
+                const out = [];
+                await session.run(key, sql, { onColumns() {}, onRows: r => out.push(...r) });
+                return out;
+            };
+            await exec('CREATE DATABASE ex');
+            await exec('CREATE TABLE ex.parent (id INT PRIMARY KEY)');
+            await exec('CREATE TABLE ex.big (id INT PRIMARY KEY, u BIGINT UNSIGNED, d DECIMAL(20,5), ' +
+                "t VARCHAR(40), b BLOB, p INT, CONSTRAINT fk_big FOREIGN KEY (p) REFERENCES ex.parent (id))");
+            await exec('INSERT INTO ex.parent VALUES (1)');
+            const digits = 'SELECT 0 AS v UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 ' +
+                'UNION ALL SELECT 4 ' +
+                'UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9';
+            await exec('INSERT INTO ex.big SELECT i, 18446744073709551615 - i, i / 7, ' +
+                "CONCAT('it''s ', i, ' ä€'), UNHEX(LPAD(HEX(i), 8, 0)), 1 FROM (SELECT a.v * 1000 + " +
+                `b.v * 100 + c.v * 10 + e.v + 1 AS i FROM (${digits}) a, (${digits}) b, (${digits}) c, ` +
+                `(${digits}) e) n WHERE i <= 3000`);
+            await exec('CREATE VIEW ex.v_big AS SELECT id, t FROM ex.big WHERE id < 10');
+            await exec('CREATE PROCEDURE ex.p_count() BEGIN SELECT COUNT(*) FROM big; END');
+            const checksum = async schema => (await rows(`CHECKSUM TABLE ${schema}.big`))[0][1];
+            const before = await checksum('ex');
+
+            // export streams with backpressure: a slow file must not lose or reorder rows
+            const csv = path.join(dir, 'big.csv');
+            const out = new Output(csv, 'utf8');
+            const write = out.write.bind(out);
+            out.write = async text => {
+                await new Promise(r => setTimeout(r, 1));
+                return write(text);
+            };
+            const res = await exportQuery({ session, key: 'export', sql: 'SELECT * FROM ex.big ORDER BY id',
+                format: 'csv', options: { separator: ';', header: true }, out });
+            await out.close();
+            assert.strictEqual(res.rows, 3000);
+            const lines = fs.readFileSync(csv, 'utf8').trimEnd().split('\r\n');
+            assert.strictEqual(lines.length, 3001);
+            assert.strictEqual(lines[1], "1;18446744073709551614;0.14286;it's 1 ä€;0x00000001;1");
+
+            // built-in dump, restored into another schema through Run SQL File in small pieces
+            const dumpFile = path.join(dir, 'ex.sql');
+            const dumpOut = new Output(dumpFile, 'utf8');
+            await dumpSchema({ session, key: 'dump', schema: 'ex', tables: null, out: dumpOut,
+                options: { data: true, drop: true, programs: true, batchSize: 250 } });
+            await dumpOut.close();
+            await exec('CREATE DATABASE ex_copy');
+            const errors = [];
+            const ran = await runSqlFile({ session, key: 'file', schema: 'ex_copy', file: dumpFile, chunkSize: 4096,
+                onError: async e => {
+                    errors.push(`${e.line}: ${e.message}`);
+                    return 'continue';
+                } });
+            assert.deepStrictEqual(errors, []);
+            assert.ok(ran.statements > 15);
+            assert.strictEqual(await checksum('ex_copy'), before);
+            assert.deepStrictEqual(await rows('SELECT COUNT(*) FROM ex_copy.v_big'), [['9']]);
+            assert.deepStrictEqual(await rows('CALL ex_copy.p_count()', 'm6call'), [['3000']]);
+
+            // an error in a file reports its line
+            const bad = path.join(dir, 'bad.sql');
+            fs.writeFileSync(bad, 'SELECT 1;\n\nSELECT * FROM nowhere;\nSELECT 2;\n');
+            const seen = [];
+            const stopped = await runSqlFile({ session, key: 'file', schema: 'ex', file: bad,
+                onError: async e => {
+                    seen.push(e.line);
+                    return 'stop';
+                } });
+            assert.deepStrictEqual([seen, stopped.statements, stopped.stopped], [[2], 1, true]);
+
+            // mysqldump, when installed here
+            const tool = findDumpTool();
+            if (tool) {
+                const toolFile = path.join(dir, 'tool.sql');
+                await runDumpTool({ tool, dialect, password: PASSWORD, file: toolFile, conn: { host: '127.0.0.1',
+                    port: db.port, user: 'root', ssl: { mode: 'preferred' }, schema: 'ex', tables: null,
+                    mariadbServer: server.name.startsWith('maria') } });
+                assert.ok(!fs.readFileSync(toolFile, 'utf8').includes(PASSWORD));
+                await exec('CREATE DATABASE ex_tool');
+                const toolErrors = [];
+                await runSqlFile({ session, key: 'file', schema: 'ex_tool', file: toolFile,
+                    onError: async e => {
+                        toolErrors.push(`${e.line}: ${e.message}`);
+                        return 'continue';
+                    } });
+                assert.deepStrictEqual(toolErrors, []);
+                assert.strictEqual(await checksum('ex_tool'), before);
+            }
+
+            // CSV import: skip a bad row, or stop at it
+            await exec('CREATE TABLE ex.imp (id INT PRIMARY KEY, name VARCHAR(20), amount DECIMAL(10,2))');
+            const csvIn = path.join(dir, 'in.csv');
+            fs.writeFileSync(csvIn, '﻿id;name;amount\n1;"a;b";1.50\n2;;2\nx;bad;3\n\n4;"multi\nline";\n');
+            const imp = onError => importCsv({ session, key: 'import', schema: 'ex', table: 'imp', file: csvIn,
+                format: { encoding: 'utf8', separator: ';', header: true },
+                mapping: [{ column: 'id', index: 0 }, { column: 'name', index: 1 }, { column: 'amount', index: 2 }],
+                emptyAsNull: true, batchSize: 2, onError });
+            const skipped = await imp('skip');
+            assert.deepStrictEqual([skipped.rows, skipped.inserted, skipped.failed, skipped.errors[0].line],
+                [4, 3, 1, 4]);
+            assert.deepStrictEqual(await rows('SELECT id, name, amount FROM ex.imp ORDER BY id'),
+                [['1', 'a;b', '1.50'], ['2', null, '2.00'], ['4', 'multi\nline', null]]);
+            await exec('DELETE FROM ex.imp');
+            const stop = await imp('stop');
+            assert.deepStrictEqual([stop.inserted, stop.failed, stop.stopped], [2, 1, true]);
         });
 
         await t.test('results page, sort by position and filter on the server', async () => {

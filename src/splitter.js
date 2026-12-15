@@ -112,6 +112,10 @@ function split(text, lex) {
         if (isLineCommentStart(text, i, lex)) {
             i = skipLine(text, i);
         } else if (c === '/' && text[i + 1] === '*') {
+            // MySQL runs /*! … */ and MariaDB /*M! … */ (mysqldump writes statements that way)
+            if (lex.executableComments && (text[i + 2] === '!' || text.startsWith('M!', i + 2))) {
+                hasContent = true;
+            }
             i = skipBlockComment(text, i);
         } else if (lex.stringQuotes.includes(c)) {
             i = skipQuoted(text, i, c, lex.backslashEscapes);

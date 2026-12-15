@@ -10,6 +10,7 @@ const crypto = require('crypto');
 const STATE_KEY = 'db4code.connections';
 const SSL_MODES = ['disabled', 'preferred', 'required', 'verify-ca', 'verify-full'];
 const COLORS = ['', 'red', 'orange', 'yellow', 'green', 'blue', 'purple'];
+const SSH_AUTH = ['password', 'key', 'agent'];
 const SECRET_KINDS = ['password', 'sshPassword', 'sshPassphrase'];
 // VS Code's SecretStorage reads an empty string back as undefined, which would turn a saved empty password (common for
 // local root accounts) into "not saved" and prompt on every connect. NUL cannot be part of a MySQL password.
@@ -59,7 +60,10 @@ function normalize(c) {
             host: str(ssh.host).trim(),
             port: int(ssh.port, 22),
             user: str(ssh.user).trim(),
+            // older definitions have no auth kind: a key file means key authentication
+            auth: SSH_AUTH.includes(ssh.auth) ? ssh.auth : (str(ssh.keyFile).trim() ? 'key' : 'password'),
             keyFile: str(ssh.keyFile).trim(),
+            savePassword: ssh.savePassword !== false,
         },
         scope: c.scope === 'workspace' ? 'workspace' : 'global',
     };
@@ -79,6 +83,9 @@ function validate(c) {
     }
     if (c.ssh.enabled && (!c.ssh.host || !c.ssh.user)) {
         errors.push('SSH tunnel needs a host and a user.');
+    }
+    if (c.ssh.enabled && c.ssh.auth === 'key' && !c.ssh.keyFile) {
+        errors.push('SSH key authentication needs a private key file.');
     }
     return errors;
 }
@@ -268,7 +275,82 @@ function fromDatabaseClient(n, key) {
     };
 }
 
+// ---------------------------------------------------------------- IntelliJ import
+
+function xmlText(s) {
+    return String(s).replace(/&(lt|gt|quot|apos|amp|#(\d+)|#x([0-9a-f]+));/gi, (m, name, dec, hex) => {
+        if (dec) {
+            return String.fromCodePoint(Number(dec));
+        }
+        if (hex) {
+            return String.fromCodePoint(parseInt(hex, 16));
+        }
+        return { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' }[name.toLowerCase()];
+    });
+}
+
+/** `<data-source>` elements: attributes and the text of their direct child tags. A tolerant reader, no XML parser. */
+function dataSources(xml) {
+    const out = [];
+    const re = /<data-source\b([^>]*)>([\s\S]*?)<\/data-source>/g;
+    let m;
+    while ((m = re.exec(String(xml || '')))) {
+        const body = m[2];
+        const attrs = {};
+        for (const a of m[1].matchAll(/([\w-]+)="([^"]*)"/g)) {
+            attrs[a[1]] = xmlText(a[2]);
+        }
+        const tag = name => {
+            const t = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(body);
+            return t ? xmlText(t[1]).trim() : '';
+        };
+        const schemas = [...body.matchAll(/<node kind="schema"([^>]*)\/?>/g)]
+            .map(n => /qname="([^"]*)"/.exec(n[1])).filter(Boolean).map(q => xmlText(q[1]));
+        out.push({ attrs, tag, schemas });
+    }
+    return out;
+}
+
+const JDBC_SSL = { DISABLED: 'disabled', PREFERRED: 'preferred', REQUIRED: 'required', VERIFY_CA: 'verify-ca',
+    VERIFY_IDENTITY: 'verify-full' };
+
+/**
+ * MySQL / MariaDB connections from IntelliJ's `.idea/dataSources.xml` (host, port, schema from the JDBC URL) and
+ * `dataSources.local.xml` (user name, introspected schemas). Passwords are not in these files; they are asked for
+ * on the first connect.
+ * @returns {object[]} definitions
+ */
+function parseIntellijDataSources(xml, localXml) {
+    const local = new Map(dataSources(localXml).map(d => [d.attrs.uuid, d]));
+    const out = [];
+    for (const d of dataSources(xml)) {
+        const url = /^jdbc:(mysql|mariadb):\/\/([^/?,]+)(?:[^/?]*)(?:\/([^?]*))?(?:\?(.*))?$/i.exec(d.tag('jdbc-url'));
+        if (!url) {
+            continue;
+        }
+        const [hostPart, portPart] = url[2].startsWith('[') ? [url[2].slice(1, url[2].indexOf(']')),
+            url[2].split(']:')[1]] : url[2].split(':');
+        const params = new URLSearchParams(url[4] || '');
+        const get = k => [...params.entries()].find(([n]) => n.toLowerCase() === k.toLowerCase());
+        const sslMode = get('sslMode') ? JDBC_SSL[get('sslMode')[1].toUpperCase()] : undefined;
+        const useSsl = get('useSSL') || get('requireSSL');
+        const l = local.get(d.attrs.uuid);
+        out.push(normalize({
+            name: d.attrs.name,
+            host: hostPart,
+            port: portPart || 3306,
+            database: decodeURIComponent(url[3] || ''),
+            user: (l && l.tag('user-name')) || (get('user') ? get('user')[1] : ''),
+            ssl: { mode: sslMode || (useSsl && useSsl[1] === 'true' ? 'required' : 'preferred') },
+            schemaFilter: l ? l.schemas.join(', ') : '',
+        }));
+    }
+    return out;
+}
+
 module.exports = {
+    parseIntellijDataSources,
+    SSH_AUTH,
     ConnectionStore,
     normalize,
     validate,
