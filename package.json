@@ -2,7 +2,7 @@
     "name": "db4code",
     "displayName": "DB4Code",
     "description": "A MySQL, MariaDB and PostgreSQL database tool window for VS Code: connections, explorer tree, SQL consoles and result grids.",
-    "version": "0.1.0",
+    "version": "0.1.1-dev",
     "publisher": "mika-techs",
     "license": "MIT",
     "author": {
