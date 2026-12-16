@@ -2,7 +2,8 @@
 
 A MySQL / MariaDB and PostgreSQL database tool window for VS Code, modeled on the Database tool window of JetBrains IDEs.
 
-**Status: in development (milestone M8, IntelliJ parity).** Not published yet; install from a local `.vsix`.
+**Status: early version.** Feedback and bug reports are welcome on
+[GitHub](https://github.com/Mika-techs/db4code/issues).
 
 ## What works
 

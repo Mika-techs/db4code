@@ -16,8 +16,9 @@ Sibling project: `../git4code` (same author, same conventions). When in doubt, d
 - Only `src/extension.js` and the view providers may `require('vscode')`; everything else runs in plain Node so tests
   can load it.
 
-- Will be published as `mika-techs.db4code` (Marketplace + Open VSX) once v1 is done. Until then: local `.vsix`
-  only, no release workflow, no publishing.
+- Published as `mika-techs.db4code` (Marketplace + Open VSX) by `.github/workflows/release.yml`, as in git4code:
+  `main` carries `x.y.z-dev`; a push to `main` with entries under `## Unreleased` in `CHANGELOG.md` releases it.
+  Every user-visible change gets a changelog entry; never publish by hand.
 
 ## Rules that must not break
 

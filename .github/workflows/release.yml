@@ -1,0 +1,165 @@
+# Releases the extension. main carries the next version with a -dev suffix (e.g. 0.5.0-dev); the workflow releases it
+# without the suffix (commit and tag v0.5.0), then sets the next development version (0.5.1-dev, or the one entered)
+# and publishes the released .vsix to the VS Code Marketplace and Open VSX with trusted publishing (OIDC, no stored
+# tokens).
+#
+# Both registries trust this workflow by its file name (release.yml) and the "release" environment, see Trusted
+# Publishing on https://marketplace.visualstudio.com/manage/publishers/mika-techs and
+# https://open-vsx.org/user-settings/trusted-publishers.
+#
+# Runs automatically after a successful CI run of a push to main, but only releases when CHANGELOG.md has entries
+# under "## Unreleased"; pushes without changelog entries are only tested. Can also be started by hand.
+#
+# A failed publish job can be re-run on its own ("Re-run failed jobs"): it publishes the .vsix built by the release job
+# and skips a registry that already has the version.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      next:
+        description: Next development version without -dev, defaults to the next patch version
+        type: string
+        required: false
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: >-
+      github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch'
+      || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.release }}
+      skip: ${{ steps.version.outputs.skip }}
+    steps:
+      # exactly the commit CI tested; if main has moved on since, the push below is rejected and nothing is published
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - id: version
+        name: Determine versions
+        env:
+          NEXT: ${{ inputs.next }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]] \
+              && [[ -z "$(awk '/^## Unreleased$/ {f = 1; next} /^## / {f = 0} f && NF' CHANGELOG.md)" ]]; then
+            echo "No entries under '## Unreleased' in CHANGELOG.md: nothing to release"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          current=$(node -p "require('./package.json').version")
+          if [[ "$current" != *-dev ]]; then
+            echo "::error::package.json has version $current, expected a -dev version"
+            exit 1
+          fi
+          release=${current%-dev}
+          next=${NEXT%-dev}
+          if [[ -z "$next" ]]; then
+            IFS=. read -r major minor patch <<< "$release"
+            next="$major.$minor.$((patch + 1))"
+          fi
+          if [[ ! "$next" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$next" == "$release" \
+              || "$(printf '%s\n%s\n' "$release" "$next" | sort -V | tail -1)" != "$next" ]]; then
+            echo "::error::Next version '$next' must be a version x.y.z above $release"
+            exit 1
+          fi
+          echo "Releasing $release, next development version $next-dev"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "next=$next-dev" >> "$GITHUB_OUTPUT"
+
+      - if: steps.version.outputs.skip != 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - if: steps.version.outputs.skip != 'true'
+        name: Test
+        run: |
+          npm ci
+          node --test test/*.test.js
+
+      - if: steps.version.outputs.skip != 'true'
+        name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.release }}
+        run: |
+          if ! grep -qx '## Unreleased' CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## Unreleased' section"
+            exit 1
+          fi
+          sed -i "s/^## Unreleased\$/## $VERSION ($(date -u +%F))/" CHANGELOG.md
+          npm pkg set version="$VERSION"
+          npx --yes @vscode/vsce@4.1.1 package --out "db4code-$VERSION.vsix"
+
+      - if: steps.version.outputs.skip != 'true'
+        name: Commit, tag and push
+        env:
+          VERSION: ${{ steps.version.outputs.release }}
+          NEXT: ${{ steps.version.outputs.next }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Release $VERSION" package.json CHANGELOG.md
+          git tag -a "v$VERSION" -m "DB4Code $VERSION"
+          npm pkg set version="$NEXT"
+          sed -i '0,/^## /s//## Unreleased\n\n## /' CHANGELOG.md
+          git commit -m "Prepare $NEXT" package.json CHANGELOG.md
+          git push --atomic origin HEAD:main "v$VERSION"
+
+      - if: steps.version.outputs.skip != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: vsix
+          path: db4code-${{ steps.version.outputs.release }}.vsix
+          if-no-files-found: error
+
+  publish:
+    needs: release
+    if: needs.release.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+      VSIX: db4code-${{ needs.release.outputs.version }}.vsix
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: v${{ needs.release.outputs.version }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v8
+        with:
+          name: vsix
+
+      - name: Publish to the VS Code Marketplace
+        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath "$VSIX" --skip-duplicate
+
+      - name: Publish to Open VSX
+        if: ${{ !cancelled() }}
+        run: npx --yes ovsx@1.4.0 publish "$VSIX" --trusted-publishing --skip-duplicate
+
+      - name: GitHub release
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "v$VERSION" >/dev/null 2>&1 \
+            || gh release create "v$VERSION" "$VSIX" --title "DB4Code $VERSION" --notes "See CHANGELOG.md."

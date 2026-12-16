@@ -11,3 +11,4 @@ node_modules/**/LICENSE*
 !node_modules/**/LICENSE
 node_modules/**/*.node
 node_modules/**/build/**
+.gitignore

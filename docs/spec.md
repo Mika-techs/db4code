@@ -381,8 +381,10 @@ IAM / Kerberos login; keep-alive pings; other databases (SQLite, SQL Server).
 
 ## 7. Decisions
 
-1. **Publishing:** public on the VS Code Marketplace and Open VSX as `mika-techs.db4code`, like git4code, but only
-   once v1 is finished. Until then it is installed locally from `.vsix` files and there is no release workflow.
+1. **Publishing:** public on the VS Code Marketplace and Open VSX as `mika-techs.db4code`, like git4code: the
+   release workflow publishes with trusted publishing (OIDC) when a push to `main` has changelog entries under
+   `## Unreleased`. The first version, 0.1.0, went to Open VSX by hand once, because Open VSX registers a trusted
+   publisher only for an extension that exists.
 2. **Name:** `db4code`.
 3. **Results:** in the bottom panel, like IntelliJ, not in editor tabs.
 4. **No XLSX export.**

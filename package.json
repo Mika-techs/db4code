@@ -5,6 +5,22 @@
     "version": "0.1.0-dev",
     "publisher": "mika-techs",
     "license": "MIT",
+    "author": {
+        "name": "Mika"
+    },
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/Mika-techs/db4code.git"
+    },
+    "homepage": "https://github.com/Mika-techs/db4code#readme",
+    "bugs": {
+        "url": "https://github.com/Mika-techs/db4code/issues"
+    },
+    "icon": "media/logo.png",
+    "galleryBanner": {
+        "color": "#1f1f2e",
+        "theme": "dark"
+    },
     "engines": {
         "vscode": "^1.95.0"
     },
@@ -17,8 +33,7 @@
         "postgresql",
         "postgres",
         "database",
-        "sql",
-        "azure"
+        "sql"
     ],
     "main": "./src/extension.js",
     "activationEvents": [
