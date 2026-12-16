@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-16)
 
 - First development version (M1): connections with SSL and SecretStorage, Test Connection, Database Client import,
   explorer tree, SQL consoles with statement splitter, results panel with a virtual grid, cancel, query history.
