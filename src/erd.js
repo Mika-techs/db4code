@@ -11,6 +11,8 @@ const { pickTables, buildDiagram, diagramKey } = require('./erd-model');
 const VIEW_TYPE = 'db4code.erd';
 const VIRTUAL_KEY = 'db4code.virtualRelations';
 const POSITIONS_KEY = 'db4code.erdPositions';
+// edge routes from the last automatic layout, used as long as both tables of an edge stay where ELK put them
+const ROUTES_KEY = 'db4code.erdRoutes';
 
 class Diagram {
     /**
@@ -34,7 +36,7 @@ class Diagram {
         webview.html = webviewHtml(webview, uriOf, {
             title: 'ER Diagram',
             styles: ['common.css', 'erd.css'],
-            scripts: ['vendor/elk.bundled.js', 'erd.js'],
+            scripts: ['vendor/elk.bundled.js', 'erd-layout.js', 'erd.js'],
             body: '<div id="app"></div>',
         });
         webview.onDidReceiveMessage(msg => this.onMessage(msg).catch(err => {
@@ -82,12 +84,16 @@ class Diagram {
             case 'positions': {
                 const all = this.state.get(POSITIONS_KEY) || {};
                 await this.state.update(POSITIONS_KEY, { ...all, [this.key]: msg.positions });
+                const routes = this.state.get(ROUTES_KEY) || {};
+                await this.state.update(ROUTES_KEY, { ...routes, [this.key]: msg.routes || {} });
                 break;
             }
             case 'resetLayout': {
-                const all = { ...(this.state.get(POSITIONS_KEY) || {}) };
-                delete all[this.key];
-                await this.state.update(POSITIONS_KEY, all);
+                for (const key of [POSITIONS_KEY, ROUTES_KEY]) {
+                    const all = { ...(this.state.get(key) || {}) };
+                    delete all[this.key];
+                    await this.state.update(key, all);
+                }
                 break;
             }
             case 'addRelation':
@@ -132,7 +138,9 @@ class Diagram {
         this.key = diagramKey(this.scopeKey(), this.schema, this.tables);
         const data = buildDiagram({ schema: this.schema, tables: this.tables, ...m, virtual });
         const positions = (this.state.get(POSITIONS_KEY) || {})[this.key] || {};
-        this.post({ type: keep ? 'data' : 'init', ...data, positions, title: `${this.def.name}: ${this.schema}` });
+        const routes = (this.state.get(ROUTES_KEY) || {})[this.key] || {};
+        this.post({ type: keep ? 'data' : 'init', ...data, positions, routes,
+            title: `${this.def.name}: ${this.schema}` });
     }
 
     /** Asks for a virtual relation: from table and columns to the referenced table and columns. */

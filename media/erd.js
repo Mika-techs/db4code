@@ -2,14 +2,13 @@
 // ER diagram webview: tables as boxes, relations as curves, laid out once with ELK (layered). Tables can be dragged
 // (positions go back to the host), the view zoomed and panned; hovering a table highlights its neighbours. Colors are
 // written into the SVG as attributes, so the exported SVG / PNG looks like the screen.
-/* global acquireVsCodeApi, document, window, ELK, XMLSerializer, Image, performance, MutationObserver */
+/* global acquireVsCodeApi, document, window, ELK, ErdLayout, XMLSerializer, Image, performance, MutationObserver */
 
 (function () {
     const vscode = acquireVsCodeApi();
     const app = document.getElementById('app');
     const NS = 'http://www.w3.org/2000/svg';
-    const ROW = 18;
-    const HEAD = 24;
+    const { ROW, HEAD } = ErdLayout;
     const PAD = 8;
     const GAP = 16;
     const MIN_WIDTH = 120;
@@ -19,6 +18,9 @@
         edges: [],
         pos: new Map(), // id -> {x, y}
         size: new Map(), // id -> {w, h, rows: visible column names}
+        // edge id -> {key, a, b, pts}: ELK's route, valid while the edge's key (tables, columns, column mode) and
+        // both table positions (a, b) are unchanged
+        routes: new Map(),
         mode: 'all', // all | keys | none
         view: { x: 20, y: 20, k: 1 },
         selectedEdge: null,
@@ -60,10 +62,18 @@
     // ---------------------------------------------------------------- layout of the page
 
     const bar = el('div', 'bar');
-    const modeBtn = button('Columns: all', 'Show all columns, only key columns, or none', () => {
+    const modeBtn = button('Columns: all', 'Show all columns, only key columns, or none', async () => {
+        // a diagram nobody rearranged is laid out again for the new box sizes; moved tables stay where they are
+        const untouched = state.edges.every(e => e.from === e.to || route(e));
         state.mode = { all: 'keys', keys: 'none', none: 'all' }[state.mode];
         modeBtn.textContent = `Columns: ${state.mode}`;
-        drawAll();
+        if (untouched && state.nodes.length) {
+            await layout(true);
+            drawAll();
+            fit();
+        } else {
+            drawAll();
+        }
     });
     const removeBtn = button('Remove Relation', 'Remove the selected virtual relation (Delete)', () => removeEdge());
     bar.append(
@@ -195,11 +205,22 @@
         return g;
     }
 
-    /** y of a column's row inside its box, or the middle of the header when the column is not shown. */
     function anchorY(id, col) {
-        const size = state.size.get(id);
-        const i = size.rows.indexOf(col);
-        return i < 0 ? HEAD / 2 : HEAD + 4 + i * ROW + ROW / 2;
+        return ErdLayout.anchorY(state.size.get(id), col);
+    }
+
+    function routeKey(e) {
+        return [e.from, e.fromCols[0], e.to, e.toCols[0], state.mode].join('\u0000');
+    }
+
+    const samePos = (p, q) => Boolean(p && q) && Math.round(p.x) === Math.round(q.x) &&
+        Math.round(p.y) === Math.round(q.y);
+
+    /** ELK's points for `e`, or null when the edge or one of its tables changed since the layout. */
+    function route(e) {
+        const r = state.routes.get(e.id);
+        return r && r.key === routeKey(e) && samePos(r.a, state.pos.get(e.from)) &&
+            samePos(r.b, state.pos.get(e.to)) ? r.pts : null;
     }
 
     function edgePath(e) {
@@ -216,23 +237,7 @@
             const x = a.x + sa.w;
             return `M ${x} ${ay} C ${x + 40} ${ay}, ${x + 40} ${by}, ${x} ${by}`;
         }
-        const aMid = a.x + sa.w / 2;
-        const bMid = b.x + sb.w / 2;
-        let ax;
-        let bx;
-        let dirA;
-        let dirB;
-        if (b.x > a.x + sa.w) {
-            [ax, dirA, bx, dirB] = [a.x + sa.w, 1, b.x, -1];
-        } else if (a.x > b.x + sb.w) {
-            [ax, dirA, bx, dirB] = [a.x, -1, b.x + sb.w, 1];
-        } else if (bMid >= aMid) {
-            [ax, dirA, bx, dirB] = [a.x + sa.w, 1, b.x + sb.w, 1];
-        } else {
-            [ax, dirA, bx, dirB] = [a.x, -1, b.x, -1];
-        }
-        const d = Math.max(40, Math.abs(bx - ax) / 2);
-        return `M ${ax} ${ay} C ${ax + dirA * d} ${ay}, ${bx + dirB * d} ${by}, ${bx} ${by}`;
+        return ErdLayout.roundedPath(route(e) || ErdLayout.fallbackPoints(a, sa, ay, b, sb, by));
     }
 
     function drawEdge(e) {
@@ -312,23 +317,7 @@
         for (const n of state.nodes) {
             measure(n);
         }
-        const graph = {
-            id: 'root',
-            layoutOptions: {
-                'elk.algorithm': 'layered',
-                'elk.direction': 'RIGHT',
-                'elk.spacing.nodeNode': '30',
-                'elk.layered.spacing.nodeNodeBetweenLayers': '70',
-                'elk.spacing.componentComponent': '50',
-                'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
-            },
-            children: state.nodes.map(n => {
-                const s = state.size.get(n.id);
-                return { id: n.id, width: s.w, height: s.h };
-            }),
-            edges: state.edges.filter(e => e.from !== e.to)
-                .map(e => ({ id: e.id, sources: [e.from], targets: [e.to] })),
-        };
+        const graph = ErdLayout.elkGraph(state.nodes, state.edges, state.size);
         const started = performance.now();
         const res = await new ELK().layout(graph);
         state.layoutMs = performance.now() - started;
@@ -339,6 +328,15 @@
         for (const c of res.children) {
             if (ids.has(c.id)) {
                 state.pos.set(c.id, { x: c.x + offset, y: c.y });
+            }
+        }
+        // ELK's routes fit only edges whose two tables both took ELK's positions
+        const routes = ErdLayout.routesOf(res);
+        for (const e of state.edges) {
+            const pts = routes.get(e.id);
+            if (pts && ids.has(e.from) && ids.has(e.to)) {
+                state.routes.set(e.id, { key: routeKey(e), a: state.pos.get(e.from), b: state.pos.get(e.to),
+                    pts: pts.map(p => ({ x: p.x + offset, y: p.y })) });
             }
         }
         savePositions();
@@ -362,7 +360,15 @@
                     positions[n.id] = { x: Math.round(p.x), y: Math.round(p.y) };
                 }
             }
-            vscode.postMessage({ type: 'positions', positions });
+            const routes = {};
+            for (const e of state.edges) {
+                const pts = route(e);
+                if (pts) {
+                    const r = state.routes.get(e.id);
+                    routes[e.id] = { key: r.key, a: r.a, b: r.b, pts };
+                }
+            }
+            vscode.postMessage({ type: 'positions', positions, routes });
         }, 300);
     }
 
@@ -379,6 +385,15 @@
                 y1 = Math.min(y1, p.y);
                 x2 = Math.max(x2, p.x + s.w + 40);
                 y2 = Math.max(y2, p.y + s.h);
+            }
+        }
+        // routed edges may run round the outside of the tables
+        for (const e of state.edges) {
+            for (const p of route(e) || []) {
+                x1 = Math.min(x1, p.x);
+                y1 = Math.min(y1, p.y);
+                x2 = Math.max(x2, p.x);
+                y2 = Math.max(y2, p.y);
             }
         }
         return x1 === Infinity ? { x1: 0, y1: 0, x2: 100, y2: 100 } : { x1, y1, x2, y2 };
@@ -601,6 +616,14 @@
         state.edges = msg.edges;
         state.title = msg.title;
         const keep = new Map(keepView ? state.pos : []);
+        const keepRoutes = new Map(keepView ? state.routes : []);
+        state.routes = new Map();
+        for (const e of state.edges) {
+            const r = keepRoutes.get(e.id) || (msg.routes || {})[e.id];
+            if (r) {
+                state.routes.set(e.id, r);
+            }
+        }
         state.pos = new Map();
         for (const n of state.nodes) {
             const p = keep.get(n.id) || msg.positions[n.id];

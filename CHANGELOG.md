@@ -53,3 +53,6 @@
 - "Copy As SQL INSERTs" builds its statements in the dialect, like all other SQL.
 - SSL mode `verify-full` now checks the server's host name (mysql2 ignored the check before). With an IP address as
   host it stops with an error that asks for the host name or `verify-ca`.
+- ER diagram: relations are routed by ELK with right angles round the tables, from the FK column's row to the key
+  column's row, instead of curves through other tables. Diagrams saved before keep their table positions and
+  need Re-layout once to get the routes.

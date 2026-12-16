@@ -491,9 +491,13 @@ Times are rough, assuming Claude writes the code and the user tests between mile
     itself and the tables it references or is referenced by, several tables show those. Relations are the declared
     foreign keys inside the schema plus virtual relations. ELK (layered) places tables once; positions are then kept
     per diagram (connection, schema and the set of tables) in `globalState`, tables can be dragged, new tables are
-    placed right of the others, and Re-layout starts over. Relations are drawn as curves between the boxes, from the
-    referencing column to the referenced one, rather than ELK's routes, so dragging needs no new layout. Columns: all
-    / keys only / none; hovering a table dims everything that is not related to it.
+    placed right of the others, and Re-layout starts over. Each relation runs from a port at the referencing column
+    (right edge) to one at the referenced column (left edge); ELK routes them orthogonally between the layers, so
+    lines go round tables instead of through them, and relations to the same key share a trunk. These routes are
+    saved with the positions and used while both tables of a relation stay where ELK put them and the column mode is
+    the same; a relation of a table moved by hand gets a simple three-segment route instead, so dragging needs no new
+    layout. Switching the column mode lays an untouched diagram out again. Columns: all / keys only / none; hovering a
+    table dims everything that is not related to it.
 37. **Virtual relations**: Add Relation… asks for the table, its column(s), the referenced table and as many
     referenced columns; they are kept per connection in `globalState` and drawn dashed. A selected virtual relation
     is removed with Remove Relation or Delete.
