@@ -1,17 +1,16 @@
 'use strict';
-// Explorer tree: connection → schema → Tables / Views / Routines / Triggers / Events → table → Columns / Indexes /
-// Foreign keys / Triggers. Loads lazily through the metadata cache, one query per level and schema.
+// Explorer tree: connection → (database →) schema → Tables / Views / Routines / Triggers / Events or Sequences →
+// table → Columns / Indexes / Foreign keys / Triggers. The database level exists for PostgreSQL only; each database
+// has its own session. Loads lazily through the metadata cache, one query per level and schema.
 
 const vscode = require('vscode');
 const { schemaVisible } = require('./connections');
 
-const SCHEMA_FOLDERS = [
-    { folder: 'tables', label: 'Tables', icon: 'folder' },
-    { folder: 'views', label: 'Views', icon: 'folder' },
-    { folder: 'routines', label: 'Routines', icon: 'folder' },
-    { folder: 'triggers', label: 'Triggers', icon: 'folder' },
-    { folder: 'events', label: 'Events', icon: 'folder' },
-];
+const SCHEMA_FOLDERS = {
+    tables: 'Tables', views: 'Views', routines: 'Routines', triggers: 'Triggers', events: 'Events',
+    sequences: 'Sequences',
+};
+const DEFAULT_FOLDERS = ['tables', 'views', 'routines', 'triggers', 'events'];
 const TABLE_FOLDERS = [
     { folder: 'columns', label: 'Columns', level: 'columns' },
     { folder: 'indexes', label: 'Indexes', level: 'indexes' },
@@ -29,7 +28,8 @@ class ExplorerProvider {
     /**
      * @param {object} ctx
      * @param {() => object[]} ctx.connections  connection definitions
-     * @param {(id: string) => {session, meta}} ctx.live  session and metadata cache of a connection
+     * @param {(id: string, database?: string) => {session, meta}} ctx.live  session and metadata cache of a
+     *        connection (and database)
      */
     constructor(ctx) {
         this.ctx = ctx;
@@ -56,14 +56,14 @@ class ExplorerProvider {
         try {
             return await this.childrenOf(node);
         } catch (err) {
-            const live = this.ctx.live(node.connId);
+            const live = this.ctx.live(node.connId, node.database);
             const msg = live.session.dialect.describeError(err).message;
             return [this.messageNode(node, err && err.userCancelled ? 'Not connected' : msg, 'error')];
         }
     }
 
     async childrenOf(node) {
-        const { session, meta } = this.ctx.live(node.connId);
+        const { session, meta } = this.ctx.live(node.connId, node.database);
         switch (node.kind) {
             case 'connection': {
                 if (session.status === 'error') {
@@ -71,6 +71,17 @@ class ExplorerProvider {
                     return [this.messageNode(node, `${session.error} (use Reconnect to retry)`, 'error')];
                 }
                 await session.connect();
+                if (session.hasDatabases) {
+                    const dbs = (await meta.databases()).filter(d => schemaVisible(node.def.databaseFilter, d.name)
+                        || d.name === session.database);
+                    return dbs.map(d => this.node(node, 'database', d.name, {
+                        database: d.name,
+                        label: d.name,
+                        icon: new vscode.ThemeIcon('database'),
+                        collapsible: true,
+                        description: d.name === session.database ? 'default' : '',
+                    }));
+                }
                 const schemas = (await meta.schemas()).filter(s => schemaVisible(node.def.schemaFilter, s.name));
                 return schemas.map(s => this.node(node, 'schema', s.name, {
                     schema: s.name,
@@ -80,17 +91,31 @@ class ExplorerProvider {
                     description: s.name === node.def.database ? 'default' : '',
                 }));
             }
+            case 'database': {
+                if (session.status === 'error') {
+                    // as for connections: a failed database is retried by Refresh, not by every tree refresh
+                    return [this.messageNode(node, `${session.error} (use Refresh to retry)`, 'error')];
+                }
+                await session.connect();
+                const schemas = (await meta.schemas()).filter(s => schemaVisible(node.def.schemaFilter, s.name));
+                return schemas.map(s => this.node(node, 'schema', s.name, {
+                    schema: s.name,
+                    label: s.name,
+                    icon: new vscode.ThemeIcon('symbol-namespace'),
+                    collapsible: true,
+                }));
+            }
             case 'schema': {
                 const tables = await meta.level(node.schema, 'tables');
                 const count = kind => tables
                     .filter(t => (kind === 'views' ? t.kind === 'view' : t.kind !== 'view')).length;
-                return SCHEMA_FOLDERS.map(f => this.node(node, 'folder-' + f.folder, f.folder, {
+                return (session.dialect.schemaFolders || DEFAULT_FOLDERS).map(f => this.node(node, 'folder-' + f, f, {
                     schema: node.schema,
-                    folder: f.folder,
-                    label: f.label,
-                    icon: new vscode.ThemeIcon(f.icon),
+                    folder: f,
+                    label: SCHEMA_FOLDERS[f],
+                    icon: new vscode.ThemeIcon('folder'),
                     collapsible: true,
-                    description: f.folder === 'tables' || f.folder === 'views' ? String(count(f.folder)) : '',
+                    description: f === 'tables' || f === 'views' ? String(count(f)) : '',
                 }));
             }
             case 'folder-tables':
@@ -104,6 +129,8 @@ class ExplorerProvider {
                     label: t.name,
                     icon: new vscode.ThemeIcon(t.kind === 'view' ? 'eye' : 'table'),
                     collapsible: true,
+                    extra: t.materialized ? { materialized: true } : undefined,
+                    description: t.materialized ? 'materialized' : '',
                     tooltip: [
                         t.comment, t.engine && `Engine: ${t.engine}`,
                         t.rowEstimate != null && `≈ ${t.rowEstimate} rows`,
@@ -112,12 +139,17 @@ class ExplorerProvider {
             }
             case 'folder-routines': {
                 const routines = await meta.level(node.schema, 'routines');
-                return routines.map(r => this.node(node, r.kind, r.name, {
-                    schema: node.schema, name: r.name, label: r.name,
-                    icon: new vscode.ThemeIcon(r.kind === 'function' ? 'symbol-function' : 'symbol-method'),
-                    description: r.kind === 'function' && r.returns ? `→ ${r.returns}` : r.kind,
-                    tooltip: r.comment,
-                }));
+                // PostgreSQL overloads routines: the argument types are part of the name
+                return routines.map(r => {
+                    const name = r.args !== undefined ? `${r.name}(${r.args})` : r.name;
+                    const returns = r.kind === 'function' && r.returns ? `→ ${r.returns}` : r.kind;
+                    return this.node(node, r.kind, name, {
+                        schema: node.schema, name, label: r.name,
+                        icon: new vscode.ThemeIcon(r.kind === 'function' ? 'symbol-function' : 'symbol-method'),
+                        description: r.args !== undefined ? `(${r.args}) ${returns}` : returns,
+                        tooltip: r.comment,
+                    });
+                });
             }
             case 'folder-triggers': {
                 const triggers = await meta.level(node.schema, 'triggers');
@@ -128,6 +160,14 @@ class ExplorerProvider {
                 return events.map(e => this.node(node, 'event', e.name, {
                     schema: node.schema, name: e.name, label: e.name, icon: new vscode.ThemeIcon('calendar'),
                     description: [e.type, e.status].filter(Boolean).join(', ').toLowerCase(),
+                }));
+            }
+            case 'folder-sequences': {
+                const sequences = await meta.level(node.schema, 'sequences');
+                return sequences.map(q => this.node(node, 'sequence', q.name, {
+                    schema: node.schema, name: q.name, label: q.name, icon: new vscode.ThemeIcon('symbol-number'),
+                    description: [q.type, q.owner && `owned by ${q.owner}`].filter(Boolean).join(', '),
+                    tooltip: q.comment,
                 }));
             }
             case 'table':
@@ -176,6 +216,7 @@ class ExplorerProvider {
     triggerNode(parent, t) {
         return this.node(parent, 'trigger', t.name, {
             schema: parent.schema, name: t.name, label: t.name, icon: new vscode.ThemeIcon('zap'),
+            extra: { table: t.table },
             description: `${t.timing} ${t.event} on ${t.table}`.toLowerCase(),
         });
     }
@@ -217,8 +258,8 @@ class ExplorerProvider {
         item.tooltip = o.tooltip || undefined;
         item.contextValue = kind;
         return {
-            kind, parent, connId: parent.connId, item,
-            schema: o.schema, name: o.name, table: o.table, folder: o.folder,
+            kind, parent, connId: parent.connId, item, database: o.database || parent.database,
+            schema: o.schema, name: o.name, table: o.table, folder: o.folder, extra: o.extra,
         };
     }
 
@@ -227,7 +268,7 @@ class ExplorerProvider {
         item.id = `${parent.item.id}/message`;
         item.iconPath = new vscode.ThemeIcon(icon);
         item.tooltip = text;
-        return { kind: 'message', parent, connId: parent.connId, item };
+        return { kind: 'message', parent, connId: parent.connId, database: parent.database, item };
     }
 }
 

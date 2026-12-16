@@ -1,15 +1,16 @@
 # DB4Code: specification
 
-A MySQL/MariaDB database tool window for VS Code, modeled on the JetBrains Database tool window and roughly at the
-feature level of Database Client (`cweijan.vscode-mysql-client2`), with no features held back behind a paid license.
-Target: an editor you can use every day against MySQL 8.x / Azure Database for MySQL Flexible Server and MariaDB 10.6+.
+A MySQL/MariaDB and PostgreSQL database tool window for VS Code, modeled on the JetBrains Database tool window and
+roughly at the feature level of Database Client (`cweijan.vscode-mysql-client2`), with no features held back behind a
+paid license. Target: an editor you can use every day against MySQL 8.x / Azure Database for MySQL Flexible Server,
+MariaDB 10.6+ and PostgreSQL 13+ / Azure Database for PostgreSQL Flexible Server.
 
 ## 1. Scope
 
 ### In scope
 
-- MySQL 8.0/8.4 and MariaDB 10.6+ for now. **PostgreSQL follows after v1**, so everything database-specific
-  sits behind the dialect interface (section 4.3) from M1 on, and nothing outside `src/dialect/` may assume MySQL.
+- MySQL 8.0/8.4, MariaDB 10.6+ and (since M7) PostgreSQL 13+. Everything database-specific sits behind the
+  dialect interface (section 4.3), and nothing outside `src/dialect/` may assume one database.
 - Connections, the explorer tree, SQL consoles, result grids, editing table data, completion, DDL and a table
   designer, ER diagrams, export/import, query history, formatting, and safety features.
 
@@ -244,6 +245,9 @@ Each area lists what it must do and the **acceptance** check for "done".
 | `src/designer.js` | table designer tab (host side) |
 | `src/erd.js`, `src/erd-model.js` | ER diagram tab (host side) and what it shows (pure) |
 | `src/dialect/mysql-ddl.js` | table model, ALTER / CREATE TABLE generation, DROP / TRUNCATE (MySQL) |
+| `src/dialect/pg.js` | PostgreSQL: driver (`pg`, `pg-cursor`), catalog queries, statements, editing, vocabulary |
+| `src/dialect/pg-ddl.js`, `src/dialect/pg-dump.js` | PostgreSQL table DDL and designer; dump pieces and `pg_dump` |
+| `src/dialect/common.js` | statement shape, paging and name quoting shared by both dialects |
 | `src/export/*.js` | CSV, JSON, SQL, Markdown writers, file output, streaming export, dump |
 | `src/csv.js`, `src/csv-import-panel.js` | CSV parser and import (pure), import tab |
 | `src/sqlfile.js` | Run SQL File, in chunks |
@@ -284,18 +288,19 @@ Node so the tests can load it.
 }
 ```
 
-MySQL and MariaDB share `mysql.js` and differ only by flags read from `SELECT VERSION()`.
+MySQL and MariaDB share `mysql.js` and differ only by flags read from `SELECT VERSION()`. PostgreSQL is `pg.js`; it
+adds `listDatabases`, `listSequences`, `hasDatabases` and `schemaFolders`, and `setAutocommit` returns null (decision 48).
 
-Because PostgreSQL comes next, the interface is enforced strictly from M1 on:
+The interface is enforced strictly (it was from M1 on, before PostgreSQL arrived):
 
 - No SQL text, identifier quoting, `information_schema` query, type name or driver call outside `src/dialect/`.
   Splitter, completion, editing and exporters get keywords, quoting and type info from the dialect object.
-- Driver access (`mysql2`) only in `src/dialect/mysql.js` behind `connect()` / `query()` / `stream()` /
-  `close()`, so `pg` can plug in later.
+- Driver access (`mysql2`, `pg`) only in `src/dialect/` behind `connect()` / `query()` / `execute()` /
+  `change()` / `close()`.
 - Things PostgreSQL needs that MySQL lacks are already in the model, even if MySQL leaves them empty: a
   database → schema level, sequences, `RETURNING`, and `$1` placeholders.
-- A test (`test/dialect-boundary.test.js`) fails when `src/` outside `src/dialect/` requires `mysql2` or contains
-  backtick-quoted identifiers.
+- A test (`test/dialect-boundary.test.js`) fails when `src/` outside `src/dialect/` requires a driver or contains
+  backtick-quoted identifiers, `information_schema` or PostgreSQL catalog names.
 
 ### 4.4 Dependencies
 
@@ -307,6 +312,7 @@ this list**, no bundler, and `node_modules` goes into the `.vsix` (`vsce package
 | `mysql2` | MySQL protocol, SSL, streaming, prepared statements | `supportBigNumbers: true`, `bigNumberStrings: true`, `decimalNumbers: false`, `dateStrings: true`, `typeCast` for BIT/BLOB |
 | `ssh2` | SSH tunnels | optional native crypto is not needed |
 | `sql-formatter` | Format SQL | pinned exactly (15.10.0); used only in `src/dialect/` |
+| `pg`, `pg-cursor` | PostgreSQL protocol, SSL, cursors for streaming | pinned exactly (8.23.1, 2.22.1), pure JavaScript; every type parser returns the server's text except `bytea` (Buffer) and `bool` (`true` / `false`) |
 | `elkjs` | ER layout | vendored as `media/vendor/elk.bundled.js` (webview) |
 
 Rejected: `dt-sql-parser` / ANTLR grammars (MBs, slow cold start; a tolerant tokenizer is enough for completion),
@@ -320,13 +326,16 @@ ORMs.
 - Dates stay as the server's string (`dateStrings: true`). There is no time zone conversion anywhere in the
   extension.
 - Connection charset `utf8mb4`. `BINARY` / `VARBINARY` / `BLOB` stay `Buffer`, shown as hex + size.
+- PostgreSQL: `int8`, `numeric`, `money`, dates, times, intervals, JSON and arrays stay the server's text; `bytea` is a
+  `Buffer`. The session time zone is the server's.
 - Editing always uses parameterized statements; identifiers go through `quoteIdent`.
 
 ## 5. Testing
 
 - `node --test test/*.test.js` for everything pure: splitter, completion context, DML generation, DDL generation,
   exporters, dialect type mapping.
-- Integration suites (`test/it/*.test.js`) against Docker `mysql:8.4` and `mariadb:10.11`, started by the suite and
+- Integration suites (`test/it/*.test.js`) against Docker `mysql:8.4`, `mariadb:10.11`, `postgres:13` and
+  `postgres:17`, started by the suite and
   skipped when Docker is missing. They cover metadata loading, round-trips of editing and type correctness (a fixture
   table with every MySQL type and its edge values: max unsigned BIGINT, zero dates, utf8mb4 emoji, NULL vs `'NULL'`).
 - Webviews: manual check in a throwaway profile (`code --user-data-dir <tmp> --extensions-dir <tmp>`), as in
@@ -344,7 +353,7 @@ Times are rough, assuming Claude writes the code and the user tests between mile
 | M4 | Completion with alias resolution, hover, Go to Definition, formatter | writing SQL is faster than in Database Client |
 | M5 | Show DDL, table designer, Truncate / Drop in the explorer, ER diagram with virtual relations, SVG/PNG export | – |
 | M6 | Export/import (CSV, JSON, SQL, dump, CSV import, run SQL file), SSH tunnel, IntelliJ dataSources import | feature parity with the "daily driver" level → v1.0.0 |
-| M7 | PostgreSQL dialect (after v1) | – |
+| M7 | PostgreSQL dialect (after v1): every v1 feature on PostgreSQL 13+, database level in the explorer | works against Azure Database for PostgreSQL |
 
 ## 7. Decisions
 
@@ -499,12 +508,12 @@ Times are rough, assuming Claude writes the code and the user tests between mile
     Bytes are written as `0x…` hex (SQL: `X'…'`). Encodings: UTF-8, UTF-8 with BOM (Excel), ISO-8859-1 (characters
     it lacks become `?`). The choices are remembered. A result of a plain SELECT is run again in full with its sort
     and filter; other results export the rows they hold.
-40. **Dump to SQL File…** (schema, tables): built in, or with mysqldump / mariadb-dump when it is on the PATH and
-    chosen. The built-in dump writes `SET NAMES`, `FOREIGN_KEY_CHECKS = 0`, then per table `DROP TABLE IF EXISTS`
-    (optional), `SHOW CREATE TABLE` and the data as INSERT batches, then views, then routines, triggers and events
-    in `DELIMITER ;;` blocks. Schema names are taken out, so the file restores into any schema; DEFINER clauses stay
-    as the server wrote them. mysqldump gets the password in a private temporary defaults file that is removed
-    afterwards, never on its command line; the SSL mode is passed on (MariaDB's tool has other flags),
+40. **Dump to SQL File…** (schema, tables; PostgreSQL: decision 53): built in, or with mysqldump / mariadb-dump when it
+    is on the PATH and chosen. The built-in dump writes `SET NAMES`, `FOREIGN_KEY_CHECKS = 0`, then per table `DROP
+    TABLE IF EXISTS` (optional), `SHOW CREATE TABLE` and the data as INSERT batches, then views, then routines, triggers
+    and events in `DELIMITER ;;` blocks. Schema names are taken out, so the file restores into any schema; DEFINER
+    clauses stay as the server wrote them. mysqldump gets the password in a private temporary defaults file that is
+    removed afterwards, never on its command line; the SSL mode is passed on (MariaDB's tool has other flags),
     `--column-statistics=0` is added against MariaDB, and through an SSH tunnel it connects to a local port forward
     (verify-full becomes verify-ca there, since the certificate does not name 127.0.0.1).
 41. **Run SQL File…** (connection or schema in the explorer, or a .sql file in the file explorer) reads the file in
@@ -531,3 +540,56 @@ Times are rough, assuming Claude writes the code and the user tests between mile
     MySQL and MariaDB JDBC URLs give host, port and schema (and `sslMode` / `useSSL`), the local file gives the user
     and the introspected schemas (as the schema filter). Passwords are not in these files and are asked on the
     first connect. SSH settings live in the IDE, not the project, and are not imported.
+45. **PostgreSQL (M7)** uses `pg` and `pg-cursor` (pure JavaScript, pinned). Every v1 feature works on it. The
+    connection dialog gets a Type (MySQL / MariaDB, PostgreSQL), which sets the default port (3306 / 5432). For
+    PostgreSQL the "Default schema" field is the **Database** opened first (default `postgres`).
+46. **Database level:** a PostgreSQL connection reaches one database only, so the explorer shows connection →
+    databases (all that allow connections, without templates, filtered by the new **Database filter**) → schemas.
+    Each database gets its own session (metadata, consoles, control connection), created on first use. The
+    session of the connection's database is the main one; the others borrow its password and SSH tunnel, so the
+    password is asked once. Disconnect closes them all. Console bindings, results, history, table editors, designers,
+    ER diagram positions and virtual relations remember the database. Choosing a target for a console asks for the
+    database first, then the schema.
+47. **Schemas on PostgreSQL:** a console bound to a schema runs `SET search_path TO "schema", public` (public stays
+    on the path, where extensions usually live); without a schema the server's search_path applies. A
+    `SET search_path TO x` run by the user moves the binding to `x`, as `USE` does on MySQL. System schemas
+    (`pg_catalog`, `information_schema`) are listed last; `pg_toast` and temporary schemas are left out.
+48. **Transactions on PostgreSQL:** there is no autocommit switch, so Manual mode sends `BEGIN` before a statement
+    whenever the server reports no open transaction (from ReadyForQuery); switching back to Auto commits what is open.
+    DDL is transactional, so nothing counts as an implicit commit. Cancel runs `pg_cancel_backend` on the control
+    connection. Read-only connections run `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY` and refuse
+    statements that would switch the session back to read-write.
+49. **Results on PostgreSQL** are read through a cursor in batches, so exports wait for the file as on MySQL. Result
+    columns name their table by OID; table and type names are looked up once on the metadata connection. Errors
+    show `[SQLSTATE] message` plus detail and hint, and the line from the error position. Statements with a
+    data-modifying CTE are never paged, sorted or filtered (that would run them again); `LIMIT`, `OFFSET` and
+    `FETCH FIRST` count as the query's own limit.
+50. **Explorer objects on PostgreSQL:** Tables (with partitioned and foreign tables), Views (with materialized
+    views), Routines (functions and procedures, overloads told apart by their argument types; functions that belong
+    to an extension are left out), Triggers and Sequences. DDL of views, routines, triggers and sequences comes from
+    the server's `pg_get_*def` functions.
+51. **Editing on PostgreSQL:** parameters are `$1 … $n` of unnamed prepared statements; a row without changed
+    columns is inserted with `DEFAULT VALUES`. Enum columns offer their labels, booleans true / false. Identity and
+    `serial` columns count as auto-increment; generated columns cannot be edited. A partial unique index does not
+    identify rows. In consoles, `$1` asks for its value like `?`.
+52. **Designer on PostgreSQL:** the same tab; Identity (`ALWAYS` / `BY DEFAULT`) replaces auto-increment, indexes
+    have a method (btree, hash, gist, gin, spgist, brin), Engine and Collation are not shown, and new columns are
+    appended (there is no `AFTER`). A changed type gets `USING column::type`. Unique indexes become UNIQUE
+    constraints unless they were plain indexes or need more than a constraint can say. Indexes with expressions,
+    `WHERE`, `INCLUDE` or operator classes, and generated columns, can only be renamed or dropped. CHECK and EXCLUDE
+    constraints appear in the DDL but are left alone. PostgreSQL DDL is transactional, so Apply runs all statements in
+    one transaction: a failure rolls everything back (decision 35 describes MySQL). Table DDL (Show DDL, dump) is put
+    together from the catalog: columns, constraints, partitioning, storage options, indexes and comments, with
+    other tables always named with their schema.
+
+53. **Dump on PostgreSQL:** the built-in dump writes `SET` lines (`check_function_bodies = false`, so functions may
+    use tables created later), then `DROP … IF EXISTS … CASCADE` for everything first (optional), then enum and
+    domain types the tables use, sequences, tables without foreign keys and their data, sequence values and
+    `OWNED BY`, the foreign keys, routines, views in dependency order, and triggers. Generated columns are left out
+    of the INSERTs; `GENERATED ALWAYS` identity columns are switched to `BY DEFAULT` while their rows go in. Schema
+    names are taken out as on MySQL, so the file restores into the schema it is run in. Not dumped: composite and
+    range types, extensions, and foreign keys of chosen tables that point to tables outside the selection still
+    need those tables. pg_dump runs with `--column-inserts` (and `--rows-per-insert` from version 12),
+    `--no-owner --no-privileges`, the password in a private passfile (`PGPASSFILE`) and the SSL mode in
+    `PGSSLMODE`; its file keeps the schema name and restores into that schema. A pg_dump older than the server
+    is refused before it starts, since pg_dump cannot dump newer servers.

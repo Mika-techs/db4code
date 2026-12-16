@@ -3,6 +3,7 @@
 
 const dialects = {
     mysql: require('./mysql'),
+    postgres: require('./pg'),
 };
 
 function getDialect(id) {

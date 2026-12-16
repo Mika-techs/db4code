@@ -16,6 +16,8 @@ class Session extends EventEmitter {
      * @param {(line: string) => void} [opts.log]
      * @param {(kind: string, def: object) => Promise<string|undefined>} [opts.askSecret]  SSH password / passphrase
      * @param {(def: object, fingerprint: string) => Promise<boolean>} [opts.verifyHostKey]  SSH host key check
+     * @param {string} [opts.database]  for dialects with a database level (PostgreSQL): the database of this session
+     * @param {Session} [opts.parent]  the connection's main session; its password and SSH tunnel are shared
      */
     constructor(def, dialect, opts) {
         super();
@@ -35,10 +37,22 @@ class Session extends EventEmitter {
         this.disconnects = 0; // lets the explorer collapse the node, so it does not reconnect right away
         this.tunnel = null;
         this.tunnelPromise = null;
+        this.parent = opts.parent || null;
+        // MySQL: the database to open is the schema; PostgreSQL: one database per session, schemas inside it
+        this.hasDatabases = Boolean(dialect.hasDatabases);
+        this.database = this.hasDatabases ? opts.database || def.database || dialect.defaultDatabase : undefined;
+    }
+
+    /** What to open a connection on: the session's database, or for MySQL the schema (or the default one). */
+    target(schema) {
+        return this.hasDatabases ? this.database : schema || this.def.database || undefined;
     }
 
     /** The SSH tunnel of this connection, connected on first use. */
     async sshTunnel() {
+        if (this.parent) {
+            return this.parent.sshTunnel();
+        }
         if (this.tunnel && this.tunnel.client) {
             return this.tunnel;
         }
@@ -103,6 +117,9 @@ class Session extends EventEmitter {
     }
 
     async resolvePassword() {
+        if (this.parent) {
+            return this.parent.resolvePassword();
+        }
         if (this.password !== undefined) {
             return this.password;
         }
@@ -153,7 +170,7 @@ class Session extends EventEmitter {
         if (!this.metaPromise) {
             this.setStatus('connecting');
             const started = Date.now();
-            this.metaPromise = this.open(this.def.database).then(conn => {
+            this.metaPromise = this.open(this.target()).then(conn => {
                 this.meta = conn;
                 this.metaPromise = null;
                 conn.onClose = err => {
@@ -162,13 +179,15 @@ class Session extends EventEmitter {
                         this.log(`Connection "${this.def.name}" lost: ${this.dialect.describeError(err).message}`);
                     }
                 };
-                this.log(`Connected to "${this.def.name}" (${conn.version}) in ${Date.now() - started} ms`);
+                const where = this.hasDatabases ? `"${this.def.name}" / ${this.database}` : `"${this.def.name}"`;
+                this.log(`Connected to ${where} (${conn.version}) in ${Date.now() - started} ms`);
                 this.setStatus('connected');
                 return conn;
             }, err => {
                 this.metaPromise = null;
                 if (this.dialect.describeError(err).authFailed) {
-                    this.password = undefined; // ask again next time
+                    // ask again next time
+                    (this.parent || this).password = undefined;
                 }
                 this.setStatus(err && err.userCancelled ? 'disconnected' : 'error',
                     err && err.userCancelled ? null : this.dialect.describeError(err).message);
@@ -188,11 +207,19 @@ class Session extends EventEmitter {
         let c = this.consoles.get(key);
         if (!c || c.conn.closed) {
             await this.connect();
-            const conn = await this.open(schema || this.def.database);
-            if (this.manual.has(key)) {
-                await conn.query(this.dialect.setAutocommit(false));
+            const conn = await this.open(this.target(schema));
+            const off = this.manual.has(key) && this.dialect.setAutocommit(false);
+            if (off) {
+                await conn.query(off);
             }
-            c = { conn, schema: schema || this.def.database || '', running: false, pending: 0, inTx: false };
+            if ('metaDb' in conn) {
+                // result columns name their tables by id; the metadata connection looks the names up
+                conn.metaDb = () => this.metaDb();
+            }
+            c = {
+                conn, schema: this.hasDatabases ? '' : schema || this.def.database || '', running: false, pending: 0,
+                inTx: false,
+            };
             this.consoles.set(key, c);
             conn.onClose = err => {
                 if (this.consoles.get(key) === c) {
@@ -230,6 +257,7 @@ class Session extends EventEmitter {
         }
         c.running = true;
         try {
+            await this.beginIfManual(key, c);
             await c.conn.execute(sql, handlers);
         } finally {
             c.running = false;
@@ -248,6 +276,7 @@ class Session extends EventEmitter {
         }
         c.running = true;
         try {
+            await this.beginIfManual(key, c);
             return await c.conn.change(sql, values);
         } finally {
             c.running = false;
@@ -255,6 +284,16 @@ class Session extends EventEmitter {
     }
 
     // ------------------------------------------------------------ transactions
+
+    /**
+     * Without an autocommit switch (PostgreSQL), manual mode means: open a transaction before a statement whenever
+     * none is open on the server.
+     */
+    async beginIfManual(key, c) {
+        if (this.manual.has(key) && this.dialect.setAutocommit(false) === null && !c.conn.inTransaction) {
+            await c.conn.query(this.dialect.beginStatement());
+        }
+    }
 
     /** `{ manual, pending, open }` of a console: open means a transaction may hold uncommitted changes. */
     txState(key) {
@@ -285,7 +324,13 @@ class Session extends EventEmitter {
         }
         const c = this.consoles.get(key);
         if (c && !c.conn.closed) {
-            await c.conn.query(this.dialect.setAutocommit(!manual));
+            const sql = this.dialect.setAutocommit(!manual);
+            if (sql) {
+                await c.conn.query(sql);
+            } else if (!manual && c.conn.inTransaction) {
+                // what SET autocommit = 1 does on MySQL: commit what is open
+                await c.conn.query(this.dialect.commitStatement());
+            }
             if (!manual) {
                 c.pending = 0;
                 c.inTx = false;
@@ -348,7 +393,7 @@ class Session extends EventEmitter {
             return false;
         }
         if (!this.control || this.control.closed) {
-            this.control = await this.open(undefined);
+            this.control = await this.open(this.target());
         }
         await this.dialect.killQuery(this.control, c.conn.threadId);
         return true;
@@ -376,10 +421,10 @@ class Session extends EventEmitter {
         this.meta = null;
         this.control = null;
         await Promise.all(all.map(conn => conn.close().catch(() => conn.destroy())));
-        if (this.tunnel) {
+        if (this.tunnel && !this.parent) {
             this.tunnel.close();
-            this.tunnel = null;
         }
+        this.tunnel = null;
         this.disconnects++;
         this.setStatus('disconnected');
     }
@@ -397,7 +442,7 @@ async function testConnection(def, password, dialect, ssh = {}) {
     });
     s.password = password || '';
     try {
-        const conn = await s.open(def.database);
+        const conn = await s.open(s.target());
         try {
             const info = await dialect.serverInfo(conn);
             return { ...info, ms: Date.now() - started };

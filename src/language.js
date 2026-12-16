@@ -38,7 +38,8 @@ const NO_CATALOG = {
 
 class SqlLanguage {
     /**
-     * @param {object} host  the extension: binding(uri), store, live(id), config(), ddlUri(), provideDdl()
+     * @param {object} host  the extension: binding(uri), store, live(id, database), scoped(def, database), config(),
+     *                       ddlUri(), provideDdl()
      */
     constructor(host) {
         this.host = host;
@@ -47,11 +48,11 @@ class SqlLanguage {
     /** Connection, dialect and metadata for a document; metadata only from a connected session. */
     context(doc) {
         const b = this.host.binding(doc.uri);
-        const def = b ? this.host.store.get(b.connectionId) : null;
+        const def = b ? this.host.scoped(this.host.store.get(b.connectionId), b.database) : null;
         if (!def) {
             return { dialect: getDialect(undefined), catalog: NO_CATALOG, def: null };
         }
-        const l = this.host.live(def.id);
+        const l = this.host.live(def.id, b.database);
         const connected = l.session.status === 'connected';
         // loaded levels answer at once; missing ones start loading and are waited for a moment only
         const level = async (schema, name) => {
@@ -65,7 +66,8 @@ class SqlLanguage {
             return within(l.meta.level(schema, name));
         };
         const catalog = {
-            defaultSchema: b.schema || def.database || '',
+            // PostgreSQL without a chosen schema: the first one of the default search_path
+            defaultSchema: b.schema || (l.session.hasDatabases ? 'public' : def.database) || '',
             schemas: async () => {
                 const list = await within(l.meta.peekSchemas() || (connected ? l.meta.schemas() : null));
                 return list ? list.map(s => s.name).filter(n => schemaVisible(def.schemaFilter, n)) : null;

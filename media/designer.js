@@ -15,6 +15,7 @@
         tables: [],
         fkRules: [],
         indexKinds: [],
+        features: null, // from the dialect; MYSQL_FEATURES when it sends none
         preview: null,
         nextId: 1,
     };
@@ -38,6 +39,19 @@
     }
 
     const clone = x => JSON.parse(JSON.stringify(x));
+
+    // the layout MySQL / MariaDB had before dialects could describe their designer
+    const MYSQL_FEATURES = {
+        engine: true,
+        tableCollation: true,
+        autoIncrement: true,
+        identity: null,
+        indexMethods: null,
+        indexComment: true,
+        indexLengths: true,
+        typePlaceholder: 'varchar(100)',
+        defaultHint: 'SQL: 0, \'text\', NULL, CURRENT_TIMESTAMP',
+    };
 
     // ---------------------------------------------------------------- layout
 
@@ -159,10 +173,10 @@
             opt.value = v;
             e.append(opt);
         }
-        e.value = item[field];
+        e.value = item[field] ?? '';
         e.disabled = state.readOnly || item.dropped || Boolean(o.disabled);
         e.addEventListener('change', () => {
-            item[field] = e.value;
+            item[field] = o.nullIfEmpty && e.value === '' ? null : e.value;
             refreshRow(e);
         });
         return e;
@@ -250,27 +264,39 @@
     }
 
     function renderColumns() {
+        const f = state.features;
         const rows = state.model.columns.map((c, i) => {
             const gen = Boolean(c.generated);
             const cells = [
                 input(c, 'name'),
-                input(c, 'type', { disabled: gen, placeholder: 'varchar(100)' }),
+                input(c, 'type', { disabled: gen, placeholder: f.typePlaceholder }),
                 checkbox(c, 'nullable', { invert: true, disabled: gen }),
                 input(c, 'defaultSql', { disabled: gen, nullIfEmpty: true, placeholder: gen ? 'generated' : 'none',
                     cls: 'sql' }),
-                checkbox(c, 'autoIncrement', { disabled: gen }),
-                input(c, 'comment', { disabled: gen }),
             ];
+            if (f.identity) {
+                cells.push(select(c, 'identity', ['', ...f.identity], { labels: { '': 'none' }, nullIfEmpty: true,
+                    disabled: gen }));
+            }
+            if (f.autoIncrement) {
+                cells.push(checkbox(c, 'autoIncrement', { disabled: gen }));
+            }
+            cells.push(input(c, 'comment', { disabled: gen }));
             const tr = row('columns', c, cells, i);
             if (gen) {
                 tr.title = `Generated: ${c.generated}. Only the name can change here.`;
             }
             return tr;
         });
-        const add = button('Add Column', 'Add a column (placed where you move it)', () => {
-            state.model.columns.push({ id: 'new:' + state.nextId++, name: '', type: 'varchar(100)', nullable: true,
+        const add = button('Add Column', f.autoIncrement ? 'Add a column (placed where you move it)'
+            : 'Add a column (added after the existing ones)', () => {
+            const c = { id: 'new:' + state.nextId++, name: '', type: 'varchar(100)', nullable: true,
                 defaultSql: null, autoIncrement: false, onUpdate: null, invisible: false, comment: '',
-                collation: null, generated: null });
+                collation: null, generated: null };
+            if (f.identity) {
+                c.identity = null;
+            }
+            state.model.columns.push(c);
             render();
             const inputs = body.querySelectorAll('tbody tr:last-child input');
             if (inputs[0]) {
@@ -278,35 +304,63 @@
             }
         });
         add.disabled = state.readOnly;
-        return [table([['Name'], ['Type'], ['Not null'], ['Default', 'SQL: 0, \'text\', NULL, CURRENT_TIMESTAMP'],
-            ['Auto inc.'], ['Comment'], ['']], rows), add];
+        const headers = [['Name'], ['Type'], ['Not null'], ['Default', f.defaultHint]];
+        if (f.identity) {
+            headers.push(['Identity', 'GENERATED … AS IDENTITY: needs NOT NULL and no default']);
+        }
+        if (f.autoIncrement) {
+            headers.push(['Auto inc.']);
+        }
+        headers.push(['Comment'], ['']);
+        return [table(headers, rows), add];
     }
 
     function renderIndexes() {
         const kinds = state.indexKinds;
         const labels = { primary: 'PRIMARY KEY', unique: 'UNIQUE', index: 'INDEX', fulltext: 'FULLTEXT',
             spatial: 'SPATIAL' };
+        const f = state.features;
         const rows = state.model.indexes.map((ix, i) => {
             const fixed = ix.editable === false;
-            const tr = row('indexes', ix, [
+            const cells = [
                 input(ix, 'name', { disabled: ix.kind === 'primary' || fixed }),
                 select(ix, 'kind', kinds, { labels, disabled: fixed }),
-                input(ix, 'parts', { disabled: fixed, placeholder: 'a, b(10), c DESC', cls: 'sql' }),
-                input(ix, 'comment', { disabled: fixed }),
-            ], i);
+            ];
+            if (f.indexMethods) {
+                cells.push(select(ix, 'method', f.indexMethods, { disabled: fixed || ix.kind === 'primary' }));
+            }
+            cells.push(input(ix, 'parts', { disabled: fixed, placeholder: f.indexLengths ? 'a, b(10), c DESC'
+                : 'a, b DESC', cls: 'sql' }));
+            if (f.indexComment) {
+                cells.push(input(ix, 'comment', { disabled: fixed }));
+            }
+            const tr = row('indexes', ix, cells, i);
             if (fixed) {
                 tr.title = 'This index has an expression part; it can only be dropped here.';
             }
             return tr;
         });
         const add = button('Add Index', 'Add an index', () => {
-            state.model.indexes.push({ id: 'new:' + state.nextId++, name: `ix_${state.model.name || 't'}_` +
-                state.nextId, kind: 'index', parts: '', comment: '', editable: true });
+            const ix = { id: 'new:' + state.nextId++, name: `ix_${state.model.name || 't'}_` + state.nextId,
+                kind: 'index', parts: '', comment: '', editable: true };
+            if (f.indexMethods) {
+                ix.method = f.indexMethods[0];
+            }
+            state.model.indexes.push(ix);
             render();
         });
         add.disabled = state.readOnly;
-        return [table([['Name'], ['Kind'], ['Columns', 'Comma-separated: name, name(length), name DESC'],
-            ['Comment'], ['']], rows), add];
+        const headers = [['Name'], ['Kind']];
+        if (f.indexMethods) {
+            headers.push(['Method']);
+        }
+        headers.push(['Columns', f.indexLengths ? 'Comma-separated: name, name(length), name DESC'
+            : 'Comma-separated: name, name DESC']);
+        if (f.indexComment) {
+            headers.push(['Comment']);
+        }
+        headers.push(['']);
+        return [table(headers, rows), add];
     }
 
     function renderForeignKeys() {
@@ -320,7 +374,8 @@
         ], i));
         const add = button('Add Foreign Key', 'Add a foreign key', () => {
             state.model.foreignKeys.push({ id: 'new:' + state.nextId++, name: `fk_${state.model.name || 't'}_` +
-                state.nextId, columns: '', refTable: '', refColumns: '', onUpdate: 'RESTRICT', onDelete: 'RESTRICT' });
+                state.nextId, columns: '', refTable: '', refColumns: '', onUpdate: state.fkRules[0],
+                onDelete: state.fkRules[0] });
             render();
         });
         add.disabled = state.readOnly;
@@ -359,17 +414,21 @@
             return e;
         };
         field('Name', opt('name', { placeholder: 'table name' }), m.isNew ? '' : 'Renaming runs RENAME TO.');
-        const engines = el('datalist');
-        engines.id = 'engines';
-        for (const e of ['InnoDB', 'MyISAM', 'MEMORY', 'ARCHIVE', 'Aria', 'CSV']) {
-            const o = el('option');
-            o.value = e;
-            engines.append(o);
+        if (state.features.engine) {
+            const engines = el('datalist');
+            engines.id = 'engines';
+            for (const e of ['InnoDB', 'MyISAM', 'MEMORY', 'ARCHIVE', 'Aria', 'CSV']) {
+                const o = el('option');
+                o.value = e;
+                engines.append(o);
+            }
+            form.append(engines);
+            field('Engine', opt('engine', { list: 'engines', placeholder: 'server default' }));
         }
-        form.append(engines);
-        field('Engine', opt('engine', { list: 'engines', placeholder: 'server default' }));
-        field('Collation', opt('collation', { placeholder: 'server default' }),
-            'Default for new columns; existing columns keep theirs.');
+        if (state.features.tableCollation) {
+            field('Collation', opt('collation', { placeholder: 'server default' }),
+                'Default for new columns; existing columns keep theirs.');
+        }
         field('Comment', opt('comment', {}));
         return [form];
     }
@@ -419,8 +478,9 @@
         if (msg.production) {
             dialog.append(el('div', 'dialog-warn', `"${msg.connection}" is a production connection.`));
         }
-        dialog.append(el('pre', 'preview-sql', msg.text), el('div', 'dialog-note',
-            'DDL commits each statement. If one fails, the ones before it stay applied.'));
+        dialog.append(el('pre', 'preview-sql', msg.text), el('div', 'dialog-note', msg.transactional
+            ? 'The statements run in one transaction. If one fails, nothing is applied.'
+            : 'DDL commits each statement. If one fails, the ones before it stay applied.'));
         const buttons = el('div', 'dialog-buttons');
         const ok = el('button', '', 'Execute');
         ok.title = 'Ctrl+Enter';
@@ -494,6 +554,7 @@
                 state.tables = msg.tables;
                 state.fkRules = msg.fkRules;
                 state.indexKinds = msg.indexKinds;
+                state.features = { ...MYSQL_FEATURES, ...(msg.features || {}) };
                 reasonEl.textContent = msg.reason;
                 reasonEl.style.display = msg.reason ? '' : 'none';
                 showBanner(null);

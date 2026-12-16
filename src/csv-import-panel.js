@@ -12,7 +12,7 @@ const SAMPLE_BYTES = 64 * 1024;
 let counter = 0;
 
 class CsvImport {
-    /** @param {object} host  the extension: extensionUri, live(id), schemaChanged(), log() */
+    /** @param {object} host  the extension: extensionUri, liveOf(def), schemaChanged(), log() */
     constructor(host, def, schema, table, file) {
         this.host = host;
         this.def = def;
@@ -43,7 +43,7 @@ class CsvImport {
     }
 
     get session() {
-        return this.host.live(this.def.id).session;
+        return this.host.liveOf(this.def).session;
     }
 
     post(msg) {
@@ -63,7 +63,7 @@ class CsvImport {
 
     async onMessage(msg) {
         if (msg.type === 'ready') {
-            const columns = await this.host.live(this.def.id).meta.forTable(this.schema, this.table, 'columns');
+            const columns = await this.host.liveOf(this.def).meta.forTable(this.schema, this.table, 'columns');
             const pv = previewCsv(this.sample(), { encoding: 'utf8' });
             this.post({
                 type: 'init',

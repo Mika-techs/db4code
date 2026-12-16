@@ -12,6 +12,8 @@ const SSL_MODES = ['disabled', 'preferred', 'required', 'verify-ca', 'verify-ful
 const COLORS = ['', 'red', 'orange', 'yellow', 'green', 'blue', 'purple'];
 const SSH_AUTH = ['password', 'key', 'agent'];
 const SECRET_KINDS = ['password', 'sshPassword', 'sshPassphrase'];
+const DIALECTS = ['mysql', 'postgres'];
+const DEFAULT_PORTS = { mysql: 3306, postgres: 5432 };
 // VS Code's SecretStorage reads an empty string back as undefined, which would turn a saved empty password (common for
 // local root accounts) into "not saved" and prompt on every connect. NUL cannot be part of a MySQL password.
 const EMPTY_SECRET = '\u0000';
@@ -34,18 +36,21 @@ function normalize(c) {
     c = c || {};
     const ssl = c.ssl || {};
     const ssh = c.ssh || {};
+    const dialect = DIALECTS.includes(c.dialect) ? c.dialect : 'mysql';
     return {
         id: str(c.id) || newId(),
         name: str(c.name).trim() || `${str(c.user)}@${str(c.host)}`,
-        dialect: str(c.dialect, 'mysql'),
+        dialect,
         host: str(c.host, 'localhost').trim(),
-        port: int(c.port, 3306),
+        port: int(c.port, DEFAULT_PORTS[dialect]),
         user: str(c.user).trim(),
         database: str(c.database).trim(),
         color: COLORS.includes(c.color) ? c.color : '',
         readOnly: Boolean(c.readOnly),
         production: Boolean(c.production),
         schemaFilter: str(c.schemaFilter).trim(),
+        // PostgreSQL: which databases the explorer shows (same syntax as the schema filter)
+        databaseFilter: str(c.databaseFilter).trim(),
         connectTimeout: int(c.connectTimeout, 10),
         initSql: str(c.initSql),
         savePassword: c.savePassword !== false,
@@ -214,6 +219,7 @@ function stripScope(c) {
 // ---------------------------------------------------------------- Database Client import
 
 const MYSQL_TYPES = /^(mysql|mariadb)$/i;
+const PG_TYPES = /^(postgres|postgresql|pg)$/i;
 
 /**
  * Connections from a Database Client (`cweijan.vscode-mysql-client2`) export. The format has changed between
@@ -233,7 +239,8 @@ function parseDatabaseClientConfig(json) {
             node.forEach(n => visit(n, key));
             return;
         }
-        if (typeof node.host === 'string' && (node.dbType ? MYSQL_TYPES.test(node.dbType) : node.port != null)) {
+        if (typeof node.host === 'string' &&
+            (node.dbType ? MYSQL_TYPES.test(node.dbType) || PG_TYPES.test(node.dbType) : node.port != null)) {
             found.push(fromDatabaseClient(node, key));
             return;
         }
@@ -248,17 +255,21 @@ function parseDatabaseClientConfig(json) {
 function fromDatabaseClient(n, key) {
     const ssh = n.ssh && n.usingSSH ? n.ssh : null;
     const sslMode = n.useSSL ? (n.caPath ? 'verify-ca' : 'required') : 'preferred';
+    const pg = PG_TYPES.test(String(n.dbType || ''));
     const def = normalize({
+        dialect: pg ? 'postgres' : 'mysql',
         name: n.name || (key && !/^[0-9a-f-]{16,}$/i.test(key) ? key : ''),
         host: n.host,
         port: n.port,
         user: n.user || n.username,
-        database: n.database || n.schema || '',
+        // PostgreSQL: the database; MySQL: the default schema
+        database: pg ? n.database || '' : n.database || n.schema || '',
         readOnly: Boolean(n.readonly || n.readOnly),
         connectTimeout: n.connectTimeout
             ? Math.ceil(Number(n.connectTimeout) / (Number(n.connectTimeout) > 300 ? 1000 : 1))
             : 10,
-        schemaFilter: n.includeDatabases || '',
+        schemaFilter: pg ? '' : n.includeDatabases || '',
+        databaseFilter: pg ? n.includeDatabases || '' : '',
         ssl: { mode: sslMode, ca: n.caPath || '', cert: n.clientCertPath || '', key: n.clientKeyPath || '' },
         ssh: ssh
             ? {
@@ -311,20 +322,23 @@ function dataSources(xml) {
     return out;
 }
 
+const PG_SSL = { disable: 'disabled', allow: 'preferred', prefer: 'preferred', require: 'required',
+    'verify-ca': 'verify-ca', 'verify-full': 'verify-full' };
 const JDBC_SSL = { DISABLED: 'disabled', PREFERRED: 'preferred', REQUIRED: 'required', VERIFY_CA: 'verify-ca',
     VERIFY_IDENTITY: 'verify-full' };
 
 /**
- * MySQL / MariaDB connections from IntelliJ's `.idea/dataSources.xml` (host, port, schema from the JDBC URL) and
- * `dataSources.local.xml` (user name, introspected schemas). Passwords are not in these files; they are asked for
- * on the first connect.
+ * MySQL / MariaDB / PostgreSQL connections from IntelliJ's `.idea/dataSources.xml` (host, port, schema from the JDBC
+ * URL) and `dataSources.local.xml` (user name, introspected schemas). Passwords are not in these files; they are
+ * asked for on the first connect.
  * @returns {object[]} definitions
  */
 function parseIntellijDataSources(xml, localXml) {
     const local = new Map(dataSources(localXml).map(d => [d.attrs.uuid, d]));
     const out = [];
     for (const d of dataSources(xml)) {
-        const url = /^jdbc:(mysql|mariadb):\/\/([^/?,]+)(?:[^/?]*)(?:\/([^?]*))?(?:\?(.*))?$/i.exec(d.tag('jdbc-url'));
+        const url = /^jdbc:(mysql|mariadb|postgresql):\/\/([^/?,]+)(?:[^/?]*)(?:\/([^?]*))?(?:\?(.*))?$/i
+            .exec(d.tag('jdbc-url'));
         if (!url) {
             continue;
         }
@@ -332,17 +346,21 @@ function parseIntellijDataSources(xml, localXml) {
             url[2].split(']:')[1]] : url[2].split(':');
         const params = new URLSearchParams(url[4] || '');
         const get = k => [...params.entries()].find(([n]) => n.toLowerCase() === k.toLowerCase());
-        const sslMode = get('sslMode') ? JDBC_SSL[get('sslMode')[1].toUpperCase()] : undefined;
-        const useSsl = get('useSSL') || get('requireSSL');
+        const pg = url[1].toLowerCase() === 'postgresql';
+        const sslMode = pg ? get('sslmode') && PG_SSL[get('sslmode')[1].toLowerCase()]
+            : get('sslMode') && JDBC_SSL[get('sslMode')[1].toUpperCase()];
+        const useSsl = get('useSSL') || get('requireSSL') || get('ssl');
         const l = local.get(d.attrs.uuid);
         out.push(normalize({
+            dialect: pg ? 'postgres' : 'mysql',
             name: d.attrs.name,
             host: hostPart,
-            port: portPart || 3306,
+            port: portPart || (pg ? 5432 : 3306),
             database: decodeURIComponent(url[3] || ''),
             user: (l && l.tag('user-name')) || (get('user') ? get('user')[1] : ''),
             ssl: { mode: sslMode || (useSsl && useSsl[1] === 'true' ? 'required' : 'preferred') },
-            schemaFilter: l ? l.schemas.join(', ') : '',
+            // PostgreSQL schemas are listed per database there; not taken over
+            schemaFilter: l && !pg ? l.schemas.join(', ') : '',
         }));
     }
     return out;
@@ -359,4 +377,6 @@ module.exports = {
     SSL_MODES,
     COLORS,
     STATE_KEY,
+    DIALECTS,
+    DEFAULT_PORTS,
 };

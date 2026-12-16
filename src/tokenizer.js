@@ -10,6 +10,8 @@
  * @property {boolean} hashComments    `#` starts a line comment
  * @property {boolean} dashCommentNeedsSpace  `--` is a comment only when followed by whitespace (MySQL)
  * @property {boolean} backslashEscapes  backslash escapes the next character inside strings
+ * @property {boolean} [dollarQuotes]  `$tag$ … $tag$` strings and `$1` placeholders (PostgreSQL)
+ * @property {boolean} [escapeStrings]  `E'…'` strings, the only ones where backslash escapes (PostgreSQL)
  */
 
 /**
@@ -60,6 +62,32 @@ function skipQuoted(text, i, quote, backslash) {
     return text.length;
 }
 
+const DOLLAR_TAG = /\$(?:[A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/y;
+
+/**
+ * End index (exclusive) of a string that needs more than a quote character: a dollar-quoted string or an `E'…'`
+ * string. -1 when none starts at `i`. A `$` or `E` that continues a word does not start one.
+ */
+function skipSpecialString(text, i, lex) {
+    const c = text[i];
+    if ((c !== '$' && c !== 'E' && c !== 'e') || WORD_CHAR.test(text[i - 1] || '')) {
+        return -1;
+    }
+    if (c === '$' && lex.dollarQuotes) {
+        DOLLAR_TAG.lastIndex = i;
+        const m = DOLLAR_TAG.exec(text);
+        if (!m) {
+            return -1;
+        }
+        const close = text.indexOf(m[0], i + m[0].length);
+        return close < 0 ? text.length : close + m[0].length;
+    }
+    if (c !== '$' && lex.escapeStrings && text[i + 1] === "'") {
+        return skipQuoted(text, i + 1, "'", true);
+    }
+    return -1;
+}
+
 function skipLine(text, i) {
     const nl = text.indexOf('\n', i);
     return nl < 0 ? text.length : nl;
@@ -78,8 +106,12 @@ function tokenize(text, lex) {
     while (i < n) {
         const c = text[i];
         const start = i;
+        const special = skipSpecialString(text, i, lex);
         let type;
-        if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f') {
+        if (special >= 0) {
+            i = special;
+            type = 'string';
+        } else if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f') {
             while (i < n && /\s/.test(text[i])) {
                 i++;
             }
@@ -115,6 +147,12 @@ function tokenize(text, lex) {
                 i++;
             }
             type = 'variable';
+        } else if (c === '$' && lex.dollarQuotes && /[0-9]/.test(text[i + 1] || '')) {
+            i++;
+            while (i < n && /[0-9]/.test(text[i])) {
+                i++;
+            }
+            type = 'param';
         } else if (c === '?') {
             i++;
             type = 'param';
@@ -154,4 +192,6 @@ function significant(tokens) {
     return tokens.filter(t => t.type !== 'ws' && t.type !== 'comment');
 }
 
-module.exports = { tokenize, significant, skipQuoted, skipLine, skipBlockComment, isLineCommentStart };
+module.exports = {
+    tokenize, significant, skipQuoted, skipSpecialString, skipLine, skipBlockComment, isLineCommentStart,
+};

@@ -2,7 +2,7 @@
 // Splits a script into statements. Handles strings, quoted identifiers, comments, `DELIMITER` lines (when the dialect
 // allows them) and `BEGIN … END` bodies of stored programs written without a custom delimiter.
 
-const { skipQuoted, skipLine, skipBlockComment, isLineCommentStart } = require('./tokenizer');
+const { skipQuoted, skipSpecialString, skipLine, skipBlockComment, isLineCommentStart } = require('./tokenizer');
 
 const DELIMITER_LINE = /^[ \t]*delimiter[ \t]+(\S+)[^\n]*/i;
 const STORED_PROGRAM = new Set(['PROCEDURE', 'FUNCTION', 'TRIGGER', 'EVENT']);
@@ -109,7 +109,11 @@ function split(text, lex) {
             stmtStart = i;
             continue;
         }
-        if (isLineCommentStart(text, i, lex)) {
+        const special = skipSpecialString(text, i, lex);
+        if (special >= 0) {
+            i = special;
+            hasContent = true;
+        } else if (isLineCommentStart(text, i, lex)) {
             i = skipLine(text, i);
         } else if (c === '/' && text[i + 1] === '*') {
             // MySQL runs /*! … */ and MariaDB /*M! … */ (mysqldump writes statements that way)

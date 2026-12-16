@@ -73,23 +73,27 @@ test('Database Client import', () => {
                 name: 'web dev', host: 'srv.mysql.database.azure.com', port: 3306, user: 'admin', password: 'pw',
                 database: 'web_dev', dbType: 'MySQL', useSSL: true, connectTimeout: 5000, includeDatabases: 'web_dev',
             },
-            other: { host: 'pg', port: 5432, user: 'p', dbType: 'PostgreSQL' },
+            other: { host: 'pg', port: 5433, user: 'p', dbType: 'PostgreSQL', database: 'app',
+                includeDatabases: 'app*' },
             maria: { host: 'm', port: 3307, user: 'r', dbType: 'MariaDB', usingSSH: true,
                 ssh: { host: 'jump', port: 22, username: 'me', password: 'sshpw' } },
         },
         nosql: { r: { host: 'redis', port: 6379, dbType: 'Redis' } },
     };
     const found = c.parseDatabaseClientConfig(JSON.stringify(json));
-    assert.strictEqual(found.length, 2);
+    assert.strictEqual(found.length, 3);
     assert.strictEqual(found[0].def.name, 'web dev');
+    assert.strictEqual(found[0].def.dialect, 'mysql');
     assert.strictEqual(found[0].def.ssl.mode, 'required');
     assert.strictEqual(found[0].def.connectTimeout, 5);
     assert.strictEqual(found[0].def.schemaFilter, 'web_dev');
     assert.strictEqual(found[0].password, 'pw');
     assert.ok(!JSON.stringify(found[0].def).includes('pw"'));
-    assert.strictEqual(found[1].def.name, 'maria');
-    assert.strictEqual(found[1].def.ssh.enabled, true);
-    assert.strictEqual(found[1].sshPassword, 'sshpw');
+    assert.deepStrictEqual([found[1].def.dialect, found[1].def.port, found[1].def.database,
+        found[1].def.databaseFilter, found[1].def.schemaFilter], ['postgres', 5433, 'app', 'app*', '']);
+    assert.strictEqual(found[2].def.name, 'maria');
+    assert.strictEqual(found[2].def.ssh.enabled, true);
+    assert.strictEqual(found[2].sshPassword, 'sshpw');
 });
 
 test('an empty password survives SecretStorage, which reads empty strings back as undefined', async () => {

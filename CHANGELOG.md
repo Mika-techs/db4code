@@ -33,6 +33,10 @@
   **Dump to SQL File…** built in or with mysqldump; **Import Data from CSV…** with column mapping, preview and
   error handling; **Run SQL File…** for files of any size with progress; **SSH tunnel** (password, key or agent,
   host key check) in the connection dialog; **Import from IntelliJ** (`.idea/dataSources.xml`).
+- PostgreSQL (M7): PostgreSQL 13+ and Azure Flexible Server with every feature: explorer with databases, schemas,
+  sequences and materialized views; consoles with `search_path`, dollar-quoted bodies and `$1` parameters; results
+  read through a cursor; table editor; completion; designer with identity columns and index methods, applied in one
+  transaction; ER diagram; export; dump built in (enums and domains included) or with `pg_dump`; CSV import; SSH.
 - `F5` runs the whole SQL file. "Run" / "Explain" lenses show in every SQL file; the first Run in a file without a
   connection asks for one. Clicking the connection in the status bar starts with the schemas of that connection.
 

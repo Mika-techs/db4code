@@ -23,14 +23,14 @@
 
 /**
  * Columns that identify a row: the primary key, or else the shortest unique key whose columns are all NOT NULL.
- * Keys over expressions do not count. Returns null when the table has neither.
+ * Keys over expressions and partial keys (PostgreSQL `WHERE …`) do not count. Returns null when the table has neither.
  * @param {{name: string, nullable: boolean}[]} columns
  * @param {{name: string, primary: boolean, unique: boolean, columns: string[]}[]} indexes
  * @returns {{index: string, columns: string[]}|null}
  */
 function rowIdentity(columns, indexes) {
     const byName = new Map(columns.map(c => [c.name, c]));
-    const usable = ix => ix.columns.length > 0 && ix.columns.every(n => byName.has(n));
+    const usable = ix => !ix.partial && ix.columns.length > 0 && ix.columns.every(n => byName.has(n));
     const pk = indexes.find(ix => ix.primary && usable(ix));
     if (pk) {
         return { index: pk.name, columns: pk.columns };

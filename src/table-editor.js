@@ -31,7 +31,7 @@ class TableEditor {
         this.schema = schema;
         this.table = table;
         this.kind = kind;
-        this.id = editorId(def.id, schema, table);
+        this.id = editorId(def, schema, table);
         this.key = `db4code-table:${def.id}/${++counter}`; // the editor's own server connection
         this.columns = [];
         this.identity = null;
@@ -64,7 +64,7 @@ class TableEditor {
     }
 
     get session() {
-        return this.host.live(this.def.id).session;
+        return this.host.liveOf(this.def).session;
     }
 
     post(msg) {
@@ -111,7 +111,7 @@ class TableEditor {
                 break;
             case 'reload':
                 if (await this.discardOk(msg.pending)) {
-                    this.host.live(this.def.id).meta.invalidateTable(this.schema);
+                    this.host.liveOf(this.def).meta.invalidateTable(this.schema);
                     await this.init();
                 }
                 break;
@@ -154,7 +154,7 @@ class TableEditor {
 
     /** Loads the table's columns and keys, tells the webview what can be edited, and loads the first page. */
     async init() {
-        const { meta, session } = this.host.live(this.def.id);
+        const { meta, session } = this.host.liveOf(this.def);
         const d = session.dialect;
         const [columns, indexes] = await Promise.all([
             meta.forTable(this.schema, this.table, 'columns'),
@@ -408,13 +408,14 @@ class TableEditor {
     }
 }
 
-function editorId(connId, schema, table) {
-    return `${connId}\0${schema}\0${table}`;
+/** One editor per table; with PostgreSQL the same schema and table can exist in several databases. */
+function editorId(def, schema, table) {
+    return `${def.id}\0${def.database || ''}\0${schema}\0${table}`;
 }
 
 /** Opens the table editor of a table, or shows it when it is open already. */
 function openTableEditor(host, def, schema, table, kind) {
-    const existing = editors.get(editorId(def.id, schema, table));
+    const existing = editors.get(editorId(def, schema, table));
     if (existing) {
         existing.panel.reveal();
         return existing;

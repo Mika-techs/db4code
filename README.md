@@ -1,8 +1,8 @@
 # DB4Code
 
-A MySQL / MariaDB database tool window for VS Code, modeled on the Database tool window of JetBrains IDEs.
+A MySQL / MariaDB and PostgreSQL database tool window for VS Code, modeled on the Database tool window of JetBrains IDEs.
 
-**Status: in development (milestone M6, the last before 1.0).** Not published yet; install from a local `.vsix`.
+**Status: in development (milestone M7, PostgreSQL).** Not published yet; install from a local `.vsix`.
 
 ## What works
 
@@ -11,6 +11,10 @@ A MySQL / MariaDB database tool window for VS Code, modeled on the Database tool
   Passwords are kept only in VS Code's SecretStorage (an empty password can be saved too). **Test Connection** shows
   the server version, the SSL cipher and the time taken. Definitions are stored per user or in `.vscode/db4code.json`
   for the workspace.
+- **PostgreSQL 13+** (Azure Database for PostgreSQL Flexible Server included) next to MySQL 8 and MariaDB 10.6+:
+  every feature below works on both. The explorer shows connection → databases → schemas, with a database filter;
+  each database gets its own connections. Sequences, materialized views, partitioned and foreign tables, enums,
+  identity columns and `$1` parameters are supported.
 - **SSH tunnel** with password, private key or SSH agent; the server's host key is checked.
 - **Import** from a Database Client export (`database-client-config.json`) or IntelliJ (`.idea/dataSources.xml`).
 - **Database Explorer**: connection → schema → Tables / Views / Routines / Triggers / Events → Columns / Indexes /
@@ -45,7 +49,7 @@ A MySQL / MariaDB database tool window for VS Code, modeled on the Database tool
   (for schemas without declared foreign keys) and export to SVG or PNG.
 - **Truncate / Drop** from the explorer, each confirmed with a modal that names what is affected.
 - **Export** a table or a result to CSV, JSON, SQL `INSERT`s or Markdown (streamed, for any size); **Dump** a
-  schema or tables to a `.sql` file (built in or with `mysqldump`); **Import** a CSV file into a table with column
+  schema or tables to a `.sql` file (built in, or with `mysqldump` / `pg_dump`); **Import** a CSV file into a table with column
   mapping and preview; **Run SQL File…** with progress.
 - **Transactions** per console: `Tx: Auto` / `Tx: Manual` in the status bar, **Commit** (with the number of pending
   statements) and **Rollback**.
@@ -73,7 +77,7 @@ The full plan is in `docs/spec.md` in the source repository.
 ```sh
 npm install
 node --test test/*.test.js        # unit tests
-node --test test/it/*.test.js     # Docker mysql:8.4 / mariadb:10.11, skipped without Docker
+node --test test/it/*.test.js     # Docker mysql:8.4 / mariadb:10.11 / postgres:13 / postgres:17, skipped without Docker
 npx @vscode/vsce package          # builds db4code-<version>.vsix
 ```
 

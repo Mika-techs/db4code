@@ -7,6 +7,7 @@ const net = require('net');
 const mysql = require('mysql2');
 const sqlFormatter = require('sql-formatter');
 const { tokenize, significant } = require('../tokenizer');
+const common = require('./common');
 
 const Q = '`'; // backtick, spelled out so code outside this file can be checked for stray quoting
 
@@ -566,6 +567,13 @@ function words(tokens) {
     return significant(tokens);
 }
 
+const shared = common.statements({
+    lex,
+    notPlain: new Set(['INTO', 'FOR', 'LOCK', 'PROCEDURE', 'UPDATE', 'DELETE', 'INSERT', 'REPLACE']),
+    limitWords: new Set(['LIMIT']),
+});
+const { isPlainSelect, limitClause, pageQuery, statementKind, isDmlWithoutWhere } = shared;
+
 const READ_FIRST = new Set(['SELECT', 'SHOW', 'DESCRIBE', 'DESC', 'EXPLAIN', 'HELP', 'USE', 'VALUES', 'TABLE']);
 const WRITE_WORDS = new Set(['INSERT', 'UPDATE', 'DELETE', 'REPLACE']);
 
@@ -612,33 +620,6 @@ function isReadOnlyStatement(tokens) {
         return true;
     }
     return false;
-}
-
-/** Statement kind for the UI: 'select' for anything returning rows by design, else the first keyword. */
-function statementKind(tokens) {
-    const sig = words(tokens);
-    const first = sig.find(t => t.type === 'word');
-    return first ? first.upper.toLowerCase() : '';
-}
-
-/** UPDATE or DELETE without a top-level WHERE. */
-function isDmlWithoutWhere(tokens) {
-    const sig = words(tokens);
-    const first = sig[0];
-    if (!first || first.type !== 'word' || (first.upper !== 'UPDATE' && first.upper !== 'DELETE')) {
-        return false;
-    }
-    let depth = 0;
-    for (const t of sig) {
-        if (t.text === '(') {
-            depth++;
-        } else if (t.text === ')') {
-            depth--;
-        } else if (depth === 0 && t.type === 'word' && t.upper === 'WHERE') {
-            return false;
-        }
-    }
-    return true;
 }
 
 // statements that commit an open transaction before they run (MySQL "implicit commit")
@@ -690,108 +671,6 @@ function parseUse(tokens) {
         return unquoteIdent(sig[1].text);
     }
     return null;
-}
-
-/**
- * Shape of a query: `null` unless it is a plain SELECT (or WITH … SELECT) that only reads; otherwise
- * `{ hasLimit, orderAt, body }`, where `body` is the text up to its last real token (no trailing `;` or comment) and
- * `orderAt` the offset of a top-level ORDER BY (or null).
- */
-const NOT_PLAIN_SELECT = new Set(['INTO', 'FOR', 'LOCK', 'PROCEDURE', 'UPDATE', 'DELETE', 'INSERT', 'REPLACE']);
-
-function selectShape(sql) {
-    const sig = words(tokenize(sql, lex));
-    let i = 0;
-    while (sig[i] && sig[i].text === '(') {
-        i++;
-    }
-    const first = sig[i];
-    if (!first || first.type !== 'word' || (first.upper !== 'SELECT' && first.upper !== 'WITH')) {
-        return null;
-    }
-    let depth = 0;
-    let sawSelect = false;
-    let hasLimit = false;
-    let orderAt = null;
-    for (let j = 0; j < sig.length; j++) {
-        const t = sig[j];
-        if (t.text === '(') {
-            depth++;
-        } else if (t.text === ')') {
-            depth--;
-        } else if (t.type === 'word' && depth === 0) {
-            if (t.upper === 'SELECT') {
-                sawSelect = true;
-                orderAt = null; // ORDER BY of an earlier UNION part
-            } else if (t.upper === 'ORDER' && sig[j + 1] && sig[j + 1].upper === 'BY') {
-                orderAt = t.start;
-            } else if (t.upper === 'LIMIT') {
-                hasLimit = true;
-            } else if (NOT_PLAIN_SELECT.has(t.upper)) {
-                return null;
-            }
-        }
-    }
-    if (!sawSelect) {
-        return null;
-    }
-    let last = sig.length - 1;
-    while (last >= 0 && sig[last].text === ';') {
-        last--;
-    }
-    // cut after the last real token, so a trailing line comment cannot swallow what is appended
-    return { hasLimit, orderAt, body: sql.slice(0, sig[last].end) };
-}
-
-/** True for a SELECT that only reads and returns one result set, so it can be wrapped, sorted and paged. */
-function isPlainSelect(sql) {
-    return selectShape(sql) !== null;
-}
-
-function limitText(n, offset) {
-    return ' LIMIT ' + Math.floor(Number(n)) + (offset > 0 ? ' OFFSET ' + Math.floor(Number(offset)) : '');
-}
-
-/**
- * `sql` with `LIMIT n [OFFSET k]` added when it is a plain SELECT without its own top-level LIMIT; null when no limit
- * applies.
- */
-function limitClause(sql, n, offset = 0) {
-    const shape = selectShape(sql);
-    return shape && !shape.hasLimit ? shape.body + limitText(n, offset) : null;
-}
-
-/**
- * A page of a SELECT, sorted and filtered on the server, or null when `sql` is not a plain SELECT.
- * Sorting uses column positions, so duplicate or computed column names need no quoting. A sort replaces the query's
- * own top-level ORDER BY; only a filter, or a sort of a query with its own LIMIT, wraps the query as a derived table
- * (which needs unique column names).
- * @param {string} sql
- * @param {{limit: number, offset?: number, where?: string, orderBy?: {index: number, desc: boolean}[]}} o
- */
-function pageQuery(sql, o) {
-    const shape = selectShape(sql);
-    if (!shape) {
-        return null;
-    }
-    const where = (o.where || '').trim().replace(/;+\s*$/, '');
-    const orderBy = o.orderBy || [];
-    if (!where && !orderBy.length) {
-        return shape.hasLimit ? (o.offset > 0 ? null : shape.body) : shape.body + limitText(o.limit, o.offset);
-    }
-    const order = orderBy.length
-        ? '\nORDER BY ' + orderBy.map(s => (Math.floor(Number(s.index)) + 1) + (s.desc ? ' DESC' : '')).join(', ')
-        : '';
-    if (!where && !shape.hasLimit) {
-        const base = shape.orderAt === null ? shape.body : sql.slice(0, shape.orderAt).trimEnd();
-        return base + order + limitText(o.limit, o.offset);
-    }
-    let out = `SELECT * FROM (\n${shape.body}\n) AS q`;
-    if (where) {
-        out += `\nWHERE ${where}`;
-    }
-    // on its own line: the user's condition may end in a line comment
-    return out + order + '\n' + limitText(o.limit, o.offset).trim();
 }
 
 function explain(sql) {
@@ -1159,21 +1038,6 @@ function keepFormatting(sql) {
     return sig.some(w => ['PROCEDURE', 'FUNCTION', 'TRIGGER', 'EVENT'].includes(w));
 }
 
-let keywordSet = null;
-
-/** True when a name has to be quoted to be used as an identifier. */
-function identNeedsQuote(name) {
-    if (!keywordSet) {
-        keywordSet = new Set(keywords);
-    }
-    return !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) || /^\d+$/.test(name) || keywordSet.has(name.toUpperCase());
-}
-
-/** Identifier as it is written into SQL: quoted only when needed. */
-function writeIdent(name) {
-    return identNeedsQuote(name) ? quoteIdent(name) : name;
-}
-
 // ---------------------------------------------------------------- vocabulary
 
 const keywords = `ACCESSIBLE ADD ALL ALTER ANALYZE AND AS ASC BEFORE BEGIN BETWEEN BIGINT BINARY BLOB BOTH BY CALL
@@ -1201,6 +1065,11 @@ SHA1 SHA2 SIGN SLEEP SPACE SQRT STD STDDEV STR_TO_DATE STRCMP SUBDATE SUBSTR SUB
 TIME TIME_FORMAT TIME_TO_SEC TIMEDIFF TIMESTAMP TIMESTAMPADD TIMESTAMPDIFF TO_BASE64 TO_DAYS TRIM TRUNCATE UCASE
 UNHEX UNIX_TIMESTAMP UPPER UTC_DATE UTC_TIMESTAMP UUID UUID_SHORT VARIANCE VERSION WEEK WEEKDAY YEAR YEARWEEK`
     .split(/\s+/);
+
+// keywords is read lazily, so the order of definitions does not matter
+const { identNeedsQuote, writeIdent } = common.names({
+    quoteIdent, keywords: () => keywords, plain: /^[A-Za-z_$][A-Za-z0-9_$]*$/,
+});
 
 const ddl = require('./mysql-ddl')({ quoteIdent, quoteString, qualify, writeIdent });
 

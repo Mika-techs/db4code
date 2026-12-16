@@ -91,7 +91,7 @@ class Extension {
         this.output = vscode.window.createOutputChannel('DB4Code');
         this.wsFile = workspaceFile();
         this.store = new ConnectionStore(context.globalState, context.secrets, this.wsFile);
-        this.lives = new Map(); // connection id -> { def, session, meta }
+        this.lives = new Map(); // connection id (PostgreSQL: id + NUL + database) -> { def, session, meta }
         this.history = new History(path.join(context.globalStorageUri.fsPath, 'history.json'),
             { max: config().historyMax });
         this.lastRunUri = null;
@@ -100,7 +100,7 @@ class Extension {
         this.decorationEmitter = new vscode.EventEmitter();
         this.explorer = new ExplorerProvider({
             connections: () => this.store.list(),
-            live: id => this.live(id),
+            live: (id, database) => this.live(id, database),
         });
         this.results = new ResultsView(context.extensionUri, msg => this.onResultsMessage(msg).catch(err => {
             if (!(err && err.userCancelled)) {
@@ -124,15 +124,23 @@ class Extension {
 
     // ---------------------------------------------------------------- connections
 
-    live(id) {
-        let l = this.lives.get(id);
+    /**
+     * Session and metadata of a connection. With a database level (PostgreSQL) each database has its own; the one
+     * of the connection's default database is the main session, which holds password and SSH tunnel for the others.
+     */
+    live(id, database) {
+        const def = this.store.get(id);
+        if (!def) {
+            throw new Error('Connection not found. It may have been deleted.');
+        }
+        const dialect = getDialect(def.dialect);
+        const { key, db } = this.liveKey(def, database);
+        let l = this.lives.get(key);
         if (!l) {
-            const def = this.store.get(id);
-            if (!def) {
-                throw new Error('Connection not found. It may have been deleted.');
-            }
-            const dialect = getDialect(def.dialect);
+            const parent = key !== id ? this.live(id).session : undefined;
             const session = new Session(def, dialect, {
+                database: db,
+                parent,
                 secret: kind => this.store.secret(kind, id),
                 askPassword: d => this.askPassword(d),
                 askSecret: (kind, d) => this.askSshSecret(kind, d),
@@ -149,16 +157,52 @@ class Extension {
                     `was lost. The server rolled back ${n} uncommitted statement${n === 1 ? '' : 's'}.`);
             });
             l = { def, session, meta: new MetadataCache(dialect, () => session.metaDb()) };
-            this.lives.set(id, l);
+            this.lives.set(key, l);
         }
         return l;
     }
 
+    /** Key of `lives` and the database a session is for (undefined without a database level). */
+    liveKey(def, database) {
+        const dialect = getDialect(def.dialect);
+        if (!dialect.hasDatabases) {
+            return { key: def.id, db: undefined };
+        }
+        const main = def.database || dialect.defaultDatabase;
+        const db = database || main;
+        return { key: db === main ? def.id : `${def.id}\0${db}`, db };
+    }
+
+    /** The live session of a console binding if it exists; never creates one. */
+    peekLive(b) {
+        const def = b && this.store.get(b.connectionId);
+        return def ? this.lives.get(this.liveKey(def, b.database).key) || null : null;
+    }
+
+    /** `live` for a definition, which for PostgreSQL carries the database it is about (see `scoped`). */
+    liveOf(def) {
+        return this.live(def.id, def.database);
+    }
+
+    /**
+     * A definition as panels and commands get it: for a dialect with databases, `database` is the one they work on,
+     * so `liveOf(def)` finds its session.
+     */
+    scoped(def, database) {
+        return def && database && getDialect(def.dialect).hasDatabases ? { ...def, database } : def;
+    }
+
+    /** Every live session of a connection: the main one and those of its other databases. */
+    livesOf(id) {
+        return [...this.lives.entries()].filter(([k]) => k === id || k.startsWith(id + '\0')).map(([, l]) => l);
+    }
+
     async dropLive(id) {
-        const l = this.lives.get(id);
-        if (l) {
-            this.lives.delete(id);
-            await l.session.disconnect().catch(() => {});
+        for (const [k, l] of [...this.lives.entries()]) {
+            if (k === id || k.startsWith(id + '\0')) {
+                this.lives.delete(k);
+                await l.session.disconnect().catch(() => {});
+            }
         }
     }
 
@@ -283,10 +327,10 @@ class Extension {
     async chooseBinding(uri) {
         const current = this.binding(uri);
         let def = current ? this.store.get(current.connectionId) : null;
-        let schema;
+        let target;
         if (def) {
-            schema = await this.pickSchema(def, { otherConnection: true, current: current.schema });
-            if (schema === OTHER_CONNECTION) {
+            target = await this.pickTarget(def, { otherConnection: true, current });
+            if (target === OTHER_CONNECTION) {
                 def = null;
             }
         }
@@ -295,14 +339,89 @@ class Extension {
             if (!def) {
                 return null;
             }
-            schema = await this.pickSchema(def);
+            target = await this.pickTarget(def);
         }
-        if (schema === undefined) {
+        if (!target) {
             return null;
         }
-        const b = { connectionId: def.id, schema };
+        const b = { connectionId: def.id, schema: target.schema };
+        if (target.database) {
+            b.database = target.database;
+        }
         await this.setBinding(uri, b);
         return b;
+    }
+
+    /**
+     * Where to run: `{ database, schema }` (database only for dialects with databases), undefined when cancelled,
+     * OTHER_CONNECTION when offered and chosen. PostgreSQL asks for the database first, then the schema.
+     * @param {{otherConnection?: boolean, current?: {database?: string, schema?: string}}} [opts]
+     */
+    async pickTarget(def, opts = {}) {
+        const cur = opts.current || {};
+        let database;
+        if (getDialect(def.dialect).hasDatabases) {
+            database = await this.pickDatabase(def, { otherConnection: opts.otherConnection, current: cur.database });
+            if (database === undefined || database === OTHER_CONNECTION) {
+                return database;
+            }
+            def = this.scoped(def, database);
+        }
+        const schema = await this.pickSchema(def, {
+            otherConnection: opts.otherConnection && database === undefined,
+            current: database === undefined || database === cur.database ? cur.schema : undefined,
+        });
+        if (schema === undefined || schema === OTHER_CONNECTION) {
+            return schema;
+        }
+        return { database, schema };
+    }
+
+    /** Connects with a progress note; false (after showing why) when it fails. */
+    async connectFor(def) {
+        const { session } = this.liveOf(def);
+        // connect first: a password prompt would replace (and cancel) an open quick pick
+        try {
+            await vscode.window.withProgress(
+                { location: vscode.ProgressLocation.Window, title: `Connecting to ${def.name}` },
+                () => session.connect());
+            return true;
+        } catch (err) {
+            if (!err || !err.userCancelled) {
+                const reason = session.dialect.describeError(err).message;
+                vscode.window.showErrorMessage(`Cannot connect to "${def.name}": ${reason}`);
+            }
+            return false;
+        }
+    }
+
+    /** A database of a PostgreSQL connection; undefined when cancelled. */
+    async pickDatabase(def, opts = {}) {
+        if (!await this.connectFor(def)) {
+            return undefined;
+        }
+        const { meta, session } = this.live(def.id);
+        const top = opts.otherConnection
+            ? [{ label: '$(plug) Other connection…', database: OTHER_CONNECTION },
+                { label: '', kind: vscode.QuickPickItemKind.Separator }]
+            : [];
+        let list;
+        try {
+            list = (await meta.databases()).filter(d => schemaVisible(def.databaseFilter, d.name) ||
+                d.name === session.database);
+        } catch (err) {
+            vscode.window.showErrorMessage(session.dialect.describeError(err).message);
+            return undefined;
+        }
+        const items = list.map(d => ({
+            label: d.name, database: d.name,
+            description: [d.name === session.database ? 'default' : '', d.name === opts.current ? 'current' : '']
+                .filter(Boolean).join(', '),
+        }));
+        const pick = await vscode.window.showQuickPick([...top, ...items], {
+            placeHolder: `Database on "${def.name}"`,
+        });
+        return pick ? pick.database : undefined;
     }
 
     /**
@@ -310,19 +429,12 @@ class Extension {
      * `opts.otherConnection` offered that and it was chosen.
      */
     async pickSchema(def, opts = {}) {
-        const { meta, session } = this.live(def.id);
-        // connect first: a password prompt would replace (and cancel) an open quick pick
-        try {
-            await vscode.window.withProgress(
-                { location: vscode.ProgressLocation.Window, title: `Connecting to ${def.name}` },
-                () => session.connect());
-        } catch (err) {
-            if (!err || !err.userCancelled) {
-                const reason = session.dialect.describeError(err).message;
-                vscode.window.showErrorMessage(`Cannot connect to "${def.name}": ${reason}`);
-            }
+        const { meta, session } = this.liveOf(def);
+        if (!await this.connectFor(def)) {
             return undefined;
         }
+        // MySQL: the connection's default schema; PostgreSQL: the server's search_path
+        const defaultSchema = session.hasDatabases ? '' : def.database;
         const items = vscode.window.createQuickPick();
         items.placeholder = `Schema on "${def.name}"`;
         items.busy = true;
@@ -330,14 +442,16 @@ class Extension {
             ? [{ label: '$(plug) Other connection…', schema: OTHER_CONNECTION },
                 { label: '', kind: vscode.QuickPickItemKind.Separator }]
             : [];
-        const describe = name => [name === def.database ? 'default' : '', name === opts.current ? 'current' : '']
+        const describe = name => [name === defaultSchema ? 'default' : '', name === opts.current ? 'current' : '']
             .filter(Boolean).join(', ');
-        items.items = [...top, { label: def.database || '(none)', description: 'default', schema: def.database || '' }];
+        const fallback = { label: defaultSchema || (session.hasDatabases ? '(search_path)' : '(none)'),
+            description: 'default', schema: defaultSchema || '' };
+        items.items = [...top, fallback];
         items.show();
         meta.schemas().then(list => {
             const schemas = list.filter(s => schemaVisible(def.schemaFilter, s.name))
                 .map(s => ({ label: s.name, description: describe(s.name), schema: s.name }));
-            items.items = [...top, ...schemas];
+            items.items = [...top, ...(session.hasDatabases ? [fallback] : []), ...schemas];
             const cur = schemas.find(s => s.schema === opts.current);
             if (cur) {
                 items.activeItems = [cur];
@@ -345,7 +459,7 @@ class Extension {
             items.busy = false;
         }, err => {
             items.busy = false;
-            items.placeholder = this.live(def.id).session.dialect.describeError(err).message;
+            items.placeholder = session.dialect.describeError(err).message;
         });
         return new Promise(resolve => {
             let done = false;
@@ -378,7 +492,12 @@ class Extension {
         } while (fs.existsSync(file));
         fs.writeFileSync(file, content || '');
         const uri = vscode.Uri.file(file);
-        await this.setBinding(uri, { connectionId: def.id, schema: schema || def.database || '' });
+        const hasDatabases = getDialect(def.dialect).hasDatabases;
+        const b = { connectionId: def.id, schema: schema || (hasDatabases ? '' : def.database) || '' };
+        if (hasDatabases) {
+            b.database = def.database || getDialect(def.dialect).defaultDatabase;
+        }
+        await this.setBinding(uri, b);
         const doc = await vscode.workspace.openTextDocument(uri);
         const editor = await vscode.window.showTextDocument(doc);
         const end = doc.positionAt(doc.getText().length);
@@ -400,7 +519,7 @@ class Extension {
                 return;
             }
         }
-        const l = this.live(b.connectionId);
+        const l = this.live(b.connectionId, b.database);
         if (this.running.has(key)) {
             vscode.window.showWarningMessage('A statement is still running in this console. Stop it first.');
             return;
@@ -461,7 +580,8 @@ class Extension {
                     if (e.type === 'result-start') {
                         // how to load this result again: same console, same statement
                         this.results.store.get(e.resultId).spec = {
-                            uri: key, connectionId: b.connectionId, schema: b.schema || undefined, sql: e.sql,
+                            uri: key, connectionId: b.connectionId, database: b.database, schema: b.schema || undefined,
+                            sql: e.sql,
                             orderBy: [], where: '',
                         };
                     }
@@ -469,7 +589,8 @@ class Extension {
                 record: e => {
                     if (settings.historyMax > 0) {
                         this.history.max = settings.historyMax;
-                        this.history.add({ ...e, connectionId: b.connectionId, schema: b.schema });
+                        this.history.add({ ...e, connectionId: b.connectionId, database: b.database,
+                            schema: b.schema });
                     }
                 },
                 onSchema: schema => {
@@ -543,9 +664,9 @@ class Extension {
             return;
         }
         try {
-            await this.live(b.connectionId).session.cancel(uri.toString());
+            await this.live(b.connectionId, b.database).session.cancel(uri.toString());
         } catch (err) {
-            const reason = this.live(b.connectionId).session.dialect.describeError(err).message;
+            const reason = this.live(b.connectionId, b.database).session.dialect.describeError(err).message;
             vscode.window.showErrorMessage(`Cancel failed: ${reason}`);
         }
     }
@@ -568,7 +689,7 @@ class Extension {
             vscode.window.showWarningMessage('The connection of this result no longer exists.');
             return;
         }
-        const l = this.live(spec.connectionId);
+        const l = this.live(spec.connectionId, spec.database);
         const settings = config();
         if (!append) {
             spec.orderBy = orderBy || [];
@@ -813,10 +934,11 @@ class Extension {
             this.connItem.show();
         } else {
             const def = this.store.get(b.connectionId);
-            const l = this.lives.get(b.connectionId);
+            const l = this.peekLive(b);
             const status = l ? l.session.status : 'disconnected';
             const icon = status === 'error' ? '$(error)' : status === 'connecting' ? '$(loading~spin)' : '$(database)';
-            this.connItem.text = `${icon} ${def.name}${b.schema ? ': ' + b.schema : ''}`;
+            const where = [b.database, b.schema].filter(Boolean).join('.');
+            this.connItem.text = `${icon} ${def.name}${where ? ': ' + where : ''}`;
             this.connItem.tooltip = `${def.user}@${def.host}:${def.port}${def.readOnly ? ' (read-only)' : ''}` +
                 `${def.production ? ' (production)' : ''}\nClick to change connection or schema`;
             this.connItem.color = def.color ? new vscode.ThemeColor(`db4code.connection.${def.color}`) : undefined;
@@ -827,7 +949,7 @@ class Extension {
         } else {
             this.runItem.hide();
         }
-        const l = b && this.lives.get(b.connectionId);
+        const l = b && this.peekLive(b);
         const tx = l ? l.session.txState(editor.document.uri.toString()) : { manual: false, pending: 0, open: false };
         if (b) {
             this.txItem.text = tx.manual ? '$(git-commit) Tx: Manual' : '$(git-commit) Tx: Auto';
@@ -863,7 +985,7 @@ class Extension {
         if (!b) {
             return null;
         }
-        return { key: editor.document.uri.toString(), session: this.live(b.connectionId).session, def: b };
+        return { key: editor.document.uri.toString(), session: this.live(b.connectionId, b.database).session, def: b };
     }
 
     async endTransaction(commit) {
@@ -914,7 +1036,7 @@ class Extension {
     async consoleClosed(uri) {
         const key = uri.toString();
         const b = this.binding(uri);
-        const l = b && this.lives.get(b.connectionId);
+        const l = b && this.peekLive(b);
         if (!l) {
             return;
         }
@@ -941,7 +1063,8 @@ class Extension {
     /** Disconnects after asking when consoles still hold uncommitted statements. */
     async disconnect(id) {
         const l = this.live(id);
-        const n = l.session.pendingTotal();
+        const all = this.livesOf(id);
+        const n = all.reduce((sum, x) => sum + x.session.pendingTotal(), 0);
         if (n > 0) {
             const go = await vscode.window.showWarningMessage(
                 `"${l.def.name}" has ${n} uncommitted statement${n === 1 ? '' : 's'}.`,
@@ -950,33 +1073,45 @@ class Extension {
                 return false;
             }
         }
+        // the other databases first: their connections run through the main session's SSH tunnel
+        await Promise.all(all.filter(x => x !== l).map(x => x.session.disconnect().catch(() => {})));
         await l.session.disconnect();
         return true;
     }
 
     // ---------------------------------------------------------------- explorer actions
 
+    /** The connection of an explorer node, scoped to the node's database (PostgreSQL). */
     defOf(node) {
-        return node && node.connId ? this.store.get(node.connId) : null;
+        return node && node.connId ? this.scoped(this.store.get(node.connId), node.database) : null;
     }
 
     /** URI of the read-only DDL document of an object. */
-    ddlUri(def, kind, schema, name) {
-        const query = new URLSearchParams({ c: def.id, k: kind, s: schema, n: name }).toString();
-        return vscode.Uri.from({ scheme: DDL_SCHEME, path: `/${def.name}/${schema}.${name}.sql`, query });
+    ddlUri(def, kind, schema, name, extra) {
+        const q = { c: def.id, k: kind, s: schema, n: name };
+        if (def.database) {
+            q.d = def.database;
+        }
+        if (extra) {
+            q.x = JSON.stringify(extra);
+        }
+        const query = new URLSearchParams(q).toString();
+        const file = `${name.replace(/[\\/:*?"<>|]+/g, '_')}.sql`;
+        return vscode.Uri.from({ scheme: DDL_SCHEME, path: `/${def.name}/${schema}.${file}`, query });
     }
 
     async showDdl(node) {
-        const uri = this.ddlUri(this.defOf(node), node.kind, node.schema, node.name);
+        const uri = this.ddlUri(this.defOf(node), node.kind, node.schema, node.name, node.extra);
         const doc = await vscode.workspace.openTextDocument(uri);
         await vscode.window.showTextDocument(doc, { preview: true });
     }
 
     async provideDdl(uri) {
         const q = new URLSearchParams(uri.query);
-        const l = this.live(q.get('c'));
+        const l = this.live(q.get('c'), q.get('d') || undefined);
         try {
-            return await l.session.dialect.showCreate(await l.session.metaDb(), q.get('k'), q.get('s'), q.get('n'));
+            return await l.session.dialect.showCreate(await l.session.metaDb(), q.get('k'), q.get('s'), q.get('n'),
+                q.get('x') ? JSON.parse(q.get('x')) : undefined);
         } catch (err) {
             return `-- ${l.session.dialect.describeError(err).message}`;
         }
@@ -990,8 +1125,18 @@ class Extension {
             this.explorer.refresh();
             return;
         }
-        const l = this.live(node.connId);
+        const l = this.live(node.connId, node.database);
         if (node.kind.startsWith('connection')) {
+            for (const x of this.livesOf(node.connId)) {
+                x.meta.invalidate();
+            }
+            this.explorer.refresh();
+            return;
+        }
+        if (node.kind === 'database') {
+            if (l.session.status === 'error') {
+                l.session.setStatus('disconnected');
+            }
             l.meta.invalidate();
             this.explorer.refresh();
             return;
@@ -1004,10 +1149,14 @@ class Extension {
         this.explorer.refresh(node);
     }
 
-    /** After DDL: drop cached metadata of the schema (all schemas when none given) and refresh the tree. */
-    schemaChanged(connId, schema) {
-        const l = this.lives.get(connId);
-        if (l) {
+    /**
+     * After DDL: drop cached metadata of the schema (all schemas when none given) and refresh the tree. Given a
+     * connection id, every database of it is affected; given a (scoped) definition, only its database.
+     */
+    schemaChanged(conn, schema) {
+        const lives = typeof conn === 'string' ? this.livesOf(conn) : [this.peekLive({ connectionId: conn.id,
+            database: conn.database })].filter(Boolean);
+        for (const l of lives) {
             l.meta.invalidate(schema);
         }
         this.explorer.refresh();
@@ -1051,13 +1200,13 @@ class Extension {
         if (go !== verb) {
             return;
         }
-        const { session } = this.live(def.id);
+        const { session } = this.liveOf(def);
         const d = session.dialect;
         let done = 0;
         try {
             for (const n of list) {
                 const sql = action === 'truncate' ? d.truncateStatement(n.schema, n.name)
-                    : d.dropStatement(n.kind, n.schema, n.name);
+                    : d.dropStatement(n.kind, n.schema, n.name, n.extra || {});
                 await session.change('db4code-ddl', sql);
                 this.log(`${def.name}: ${sql}`);
                 done++;
@@ -1068,7 +1217,7 @@ class Extension {
         } finally {
             const schemas = new Set(list.map(n => n.schema));
             for (const sch of schemas) {
-                this.schemaChanged(def.id, list.some(n => n.kind === 'schema') ? undefined : sch);
+                this.schemaChanged(def, list.some(n => n.kind === 'schema') ? undefined : sch);
             }
         }
         if (done === list.length) {
@@ -1140,7 +1289,7 @@ class Extension {
         if (!o) {
             return;
         }
-        const { session } = this.live(def.id);
+        const { session } = this.liveOf(def);
         const key = `db4code-export:${Date.now()}`;
         const out = new Output(o.file, o.encoding);
         const started = Date.now();
@@ -1174,7 +1323,7 @@ class Extension {
 
     exportTable(node) {
         const def = this.defOf(node);
-        const d = this.live(def.id).session.dialect;
+        const d = this.liveOf(def).session.dialect;
         return this.exportRows(def, node.schema, d.selectFrom(node.schema, node.name), node.name,
             d.quoteIdent(node.name));
     }
@@ -1185,11 +1334,11 @@ class Extension {
         if (!r || !r.spec) {
             return;
         }
-        const def = this.store.get(r.spec.connectionId);
+        const def = this.scoped(this.store.get(r.spec.connectionId), r.spec.database);
         if (!def) {
             return;
         }
-        const d = this.live(def.id).session.dialect;
+        const d = this.liveOf(def).session.dialect;
         const start = r.events[0];
         const tables = [...new Set(start.columns.map(c => c.table).filter(Boolean))];
         const base = tables.length === 1 ? tables[0] : 'result';
@@ -1223,7 +1372,8 @@ class Extension {
         const def = this.defOf(node);
         const tables = node.kind === 'schema' ? null : this.nodesOf(node, nodes)
             .filter(n => (n.kind === 'table' || n.kind === 'view') && n.schema === node.schema).map(n => n.name);
-        const tool = findDumpTool();
+        const { session } = this.liveOf(def);
+        const tool = findDumpTool(session.dialect);
         let useTool = false;
         if (tool) {
             const pick = await vscode.window.showQuickPick([
@@ -1240,7 +1390,8 @@ class Extension {
             const picked = await vscode.window.showQuickPick([
                 { label: 'Data', id: 'data', picked: true },
                 { label: 'DROP before CREATE', id: 'drop', picked: true },
-                { label: tables ? 'Triggers of these tables' : 'Routines, triggers and events', id: 'programs',
+                { label: tables ? 'Triggers of these tables'
+                    : session.hasDatabases ? 'Routines and triggers' : 'Routines, triggers and events', id: 'programs',
                     picked: true },
             ], { placeHolder: 'Include', canPickMany: true });
             if (!picked) {
@@ -1260,7 +1411,6 @@ class Extension {
         if (!target || target.scheme !== 'file') {
             return;
         }
-        const { session } = this.live(def.id);
         const key = `db4code-dump:${Date.now()}`;
         const started = Date.now();
         try {
@@ -1268,6 +1418,11 @@ class Extension {
                 title: `Dumping ${node.schema}`, cancellable: true }, async (progress, token) => {
                 if (useTool) {
                     await session.connect();
+                    const problem = session.dialect.dumpToolProblem
+                        && session.dialect.dumpToolProblem(tool.version, session.serverVersion);
+                    if (problem) {
+                        throw new Error(problem);
+                    }
                     let host = def.host;
                     let port = def.port;
                     let ssl = def.ssl;
@@ -1282,6 +1437,7 @@ class Extension {
                     try {
                         await runDumpTool({ tool, dialect: session.dialect, password: await session.resolvePassword(),
                             file: target.fsPath, conn: { host, port, user: def.user, ssl, schema: node.schema, tables,
+                                database: session.database, batchSize: options.batchSize,
                                 mariadbServer: session.flavor === 'mariadb' },
                             onCancel: kill => token.onCancellationRequested(kill) });
                     } finally {
@@ -1342,16 +1498,18 @@ class Extension {
         let uri = arg instanceof vscode.Uri ? arg : null;
         if (arg && arg.connId) {
             def = this.defOf(arg);
-            schema = arg.schema || def.database;
+            schema = arg.schema || (this.liveOf(def).session.hasDatabases ? '' : def.database);
         } else {
             def = await this.pickConnection('Run the SQL file on');
             if (!def) {
                 return;
             }
-            schema = await this.pickSchema(def);
-            if (schema === undefined) {
+            const target = await this.pickTarget(def);
+            if (!target) {
                 return;
             }
+            def = this.scoped(def, target.database);
+            schema = target.schema;
         }
         if (!uri) {
             const picked = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: 'Run',
@@ -1369,7 +1527,7 @@ class Extension {
                 return;
             }
         }
-        const { session } = this.live(def.id);
+        const { session } = this.liveOf(def);
         const key = `db4code-file:${Date.now()}`;
         let continueAll = false;
         let cancelled = false;
@@ -1420,7 +1578,7 @@ class Extension {
             vscode.window.setStatusBarMessage(text, 6000);
         } finally {
             await session.closeConsole(key).catch(() => {});
-            this.schemaChanged(def.id);
+            this.schemaChanged(def);
         }
     }
 
@@ -1436,7 +1594,7 @@ class Extension {
         const found = parseIntellijDataSources(fs.readFileSync(file, 'utf8'),
             fs.existsSync(local) ? fs.readFileSync(local, 'utf8') : '');
         if (!found.length) {
-            vscode.window.showWarningMessage('No MySQL or MariaDB data sources found in that file.');
+            vscode.window.showWarningMessage('No MySQL, MariaDB or PostgreSQL data sources found in that file.');
             return;
         }
         const chosen = await vscode.window.showQuickPick(found.map(def => ({
@@ -1483,7 +1641,7 @@ class Extension {
             return;
         }
         if (!found.length) {
-            vscode.window.showWarningMessage('No MySQL or MariaDB connections found in that file.');
+            vscode.window.showWarningMessage('No MySQL, MariaDB or PostgreSQL connections found in that file.');
             return;
         }
         const chosen = await vscode.window.showQuickPick(found.map(f => ({
@@ -1511,7 +1669,8 @@ class Extension {
         const names = new Map(this.store.list().map(d => [d.id, d.name]));
         qp.items = this.history.search('').filter(e => names.has(e.connectionId)).slice(0, 2000).map(e => ({
             label: `${e.ok ? '' : '$(error) '}${firstLine(e.sql)}`,
-            description: `${names.get(e.connectionId)}${e.schema ? ': ' + e.schema : ''}` +
+            description: `${names.get(e.connectionId)}` +
+                `${e.database || e.schema ? ': ' + [e.database, e.schema].filter(Boolean).join('.') : ''}` +
                 ` · ${new Date(e.time).toLocaleString()}` +
                 `${e.ms != null ? ` · ${e.ms} ms` : ''}${e.rows != null ? ` · ${e.rows} rows` : ''}`,
             detail: e.sql.replace(/\s+/g, ' ').slice(0, 300),
@@ -1520,7 +1679,7 @@ class Extension {
         }));
         const open = async (entry, runIt) => {
             qp.hide();
-            const def = this.store.get(entry.connectionId);
+            const def = this.scoped(this.store.get(entry.connectionId), entry.database);
             const editor = await this.newConsole(def, entry.schema, entry.sql + '\n');
             if (runIt) {
                 editor.selection = new vscode.Selection(0, 0, 0, 0);
@@ -1581,7 +1740,9 @@ class Extension {
         reg('db4code.disconnect', node => this.disconnect(node.connId));
         reg('db4code.reconnect', async node => {
             if (await this.disconnect(node.connId)) {
-                this.live(node.connId).meta.invalidate();
+                for (const l of this.livesOf(node.connId)) {
+                    l.meta.invalidate();
+                }
                 this.explorer.refresh();
             }
         });
@@ -1598,13 +1759,14 @@ class Extension {
         });
         reg('db4code.generateSelect', async node => {
             const def = this.defOf(node);
-            const { meta, session } = this.live(def.id);
+            const { meta, session } = this.liveOf(def);
             const cols = (await meta.forTable(node.schema, node.name, 'columns')).map(x => x.name);
             await this.newConsole(def, node.schema, session.dialect.selectFrom(node.schema, node.name, cols) + ';\n');
         });
         reg('db4code.showDdl', node => this.showDdl(node));
         reg('db4code.copyName',
-            node => vscode.env.clipboard.writeText(node.kind === 'schema' ? node.schema : node.name));
+            node => vscode.env.clipboard.writeText(node.kind === 'schema' ? node.schema
+                : node.kind === 'database' ? node.database : node.name));
         reg('db4code.copyQualifiedName', node => vscode.env.clipboard.writeText(
             node.kind === 'column' ? `${node.schema}.${node.table}.${node.name}` : `${node.schema}.${node.name}`));
         reg('db4code.runStatement', (uri, offset) => {
@@ -1705,7 +1867,7 @@ class Extension {
                 return;
             }
             const b = this.binding(doc.uri);
-            const l = b && this.lives.get(b.connectionId);
+            const l = b && this.peekLive(b);
             // an open transaction is handled when its tab closes (consoleClosed), not here
             if (l && !this.running.has(doc.uri.toString()) && !l.session.txState(doc.uri.toString()).open) {
                 l.session.closeConsole(doc.uri.toString());

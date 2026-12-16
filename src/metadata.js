@@ -3,7 +3,7 @@
 // a schema, …), never per table, so opening a schema with hundreds of tables stays cheap. Concurrent requests for the
 // same level share one query.
 
-const LEVELS = ['tables', 'columns', 'indexes', 'foreignKeys', 'routines', 'triggers', 'events'];
+const LEVELS = ['tables', 'columns', 'indexes', 'foreignKeys', 'routines', 'triggers', 'events', 'sequences'];
 const LOADERS = {
     tables: 'listTables',
     columns: 'listColumns',
@@ -12,6 +12,7 @@ const LOADERS = {
     routines: 'listRoutines',
     triggers: 'listTriggers',
     events: 'listEvents',
+    sequences: 'listSequences',
 };
 
 class MetadataCache {
@@ -23,6 +24,7 @@ class MetadataCache {
         this.dialect = dialect;
         this.getDb = getDb;
         this.schemaList = null;
+        this.databaseList = null;
         this.bySchema = new Map(); // schema -> { level -> Promise<array> }
     }
 
@@ -34,6 +36,17 @@ class MetadataCache {
             });
         }
         return this.schemaList;
+    }
+
+    /** Databases of the server, for dialects with a database level (PostgreSQL). */
+    databases() {
+        if (!this.databaseList) {
+            this.databaseList = this.getDb().then(db => this.dialect.listDatabases(db));
+            this.databaseList.catch(() => {
+                this.databaseList = null;
+            });
+        }
+        return this.databaseList;
     }
 
     /** The schema list if it was loaded (or is loading), else null; never queries. */
@@ -51,7 +64,9 @@ class MetadataCache {
             this.bySchema.set(schema, entry);
         }
         if (!entry[level]) {
-            const p = this.getDb().then(db => this.dialect[LOADERS[level]](db, schema));
+            // a level the dialect does not have (MySQL sequences, PostgreSQL events) is empty
+            const load = this.dialect[LOADERS[level]];
+            const p = load ? this.getDb().then(db => load(db, schema)) : Promise.resolve([]);
             entry[level] = p;
             p.catch(() => {
                 if (entry[level] === p) {
@@ -77,6 +92,7 @@ class MetadataCache {
     invalidate(schema) {
         if (schema === undefined) {
             this.schemaList = null;
+            this.databaseList = null;
             this.bySchema.clear();
         } else {
             this.bySchema.delete(schema);

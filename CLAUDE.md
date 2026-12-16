@@ -38,7 +38,7 @@ Sibling project: `../git4code` (same author, same conventions). When in doubt, d
 
 ```sh
 node --test test/*.test.js        # pure units
-node --test test/it/*.test.js     # Docker mysql:8.4 / mariadb:10.11, skipped without Docker
+node --test test/it/*.test.js     # Docker mysql:8.4 / mariadb:10.11 / postgres:13 / postgres:17, skipped without Docker
 ```
 
 Add or update a test for every change in `src/`. Webviews are checked by hand in a throwaway profile

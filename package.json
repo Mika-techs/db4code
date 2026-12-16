@@ -1,7 +1,7 @@
 {
     "name": "db4code",
     "displayName": "DB4Code",
-    "description": "A MySQL/MariaDB database tool window for VS Code: connections, explorer tree, SQL consoles and result grids.",
+    "description": "A MySQL, MariaDB and PostgreSQL database tool window for VS Code: connections, explorer tree, SQL consoles and result grids.",
     "version": "0.1.0-dev",
     "publisher": "mika-techs",
     "license": "MIT",
@@ -14,6 +14,8 @@
     "keywords": [
         "mysql",
         "mariadb",
+        "postgresql",
+        "postgres",
         "database",
         "sql",
         "azure"
@@ -593,12 +595,12 @@
                 },
                 {
                     "command": "db4code.newConsole",
-                    "when": "view == db4code.explorer && (viewItem =~ /^connection/ || viewItem == schema)",
+                    "when": "view == db4code.explorer && (viewItem =~ /^connection/ || viewItem =~ /^(database|schema)$/)",
                     "group": "inline@1"
                 },
                 {
                     "command": "db4code.newConsole",
-                    "when": "view == db4code.explorer && (viewItem =~ /^connection/ || viewItem == schema || viewItem =~ /^(table|view)$/)",
+                    "when": "view == db4code.explorer && (viewItem =~ /^connection/ || viewItem =~ /^(database|schema|table|view)$/)",
                     "group": "1_open@1"
                 },
                 {
@@ -613,7 +615,7 @@
                 },
                 {
                     "command": "db4code.showDdl",
-                    "when": "view == db4code.explorer && viewItem =~ /^(table|view|procedure|function|trigger|event)$/",
+                    "when": "view == db4code.explorer && viewItem =~ /^(table|view|procedure|function|trigger|event|sequence)$/",
                     "group": "1_open@3"
                 },
                 {
@@ -633,17 +635,17 @@
                 },
                 {
                     "command": "db4code.refresh",
-                    "when": "view == db4code.explorer && (viewItem =~ /^connection-(connected|error)/ || viewItem == schema || viewItem =~ /^(table|view)$/ || viewItem =~ /^folder/)",
+                    "when": "view == db4code.explorer && (viewItem =~ /^connection-(connected|error)/ || viewItem =~ /^(database|schema|table|view)$/ || viewItem =~ /^folder/)",
                     "group": "3_refresh@1"
                 },
                 {
                     "command": "db4code.copyName",
-                    "when": "view == db4code.explorer && viewItem =~ /^(schema|table|view|procedure|function|trigger|event|column)$/",
+                    "when": "view == db4code.explorer && viewItem =~ /^(database|schema|table|view|procedure|function|trigger|event|sequence|column)$/",
                     "group": "4_copy@1"
                 },
                 {
                     "command": "db4code.copyQualifiedName",
-                    "when": "view == db4code.explorer && (viewItem =~ /^(table|view|procedure|function|trigger|event)$/ || viewItem == column)",
+                    "when": "view == db4code.explorer && (viewItem =~ /^(table|view|procedure|function|trigger|event|sequence)$/ || viewItem == column)",
                     "group": "4_copy@2"
                 },
                 {
@@ -683,7 +685,7 @@
                 },
                 {
                     "command": "db4code.dropObject",
-                    "when": "view == db4code.explorer && viewItem =~ /^(schema|table|view|procedure|function|trigger|event)$/",
+                    "when": "view == db4code.explorer && viewItem =~ /^(schema|table|view|procedure|function|trigger|event|sequence)$/",
                     "group": "9_danger@2"
                 },
                 {
@@ -703,7 +705,7 @@
                 },
                 {
                     "command": "db4code.runSqlFile",
-                    "when": "view == db4code.explorer && (viewItem =~ /^connection-(connected|disconnected)/ || viewItem == schema)",
+                    "when": "view == db4code.explorer && (viewItem =~ /^connection-(connected|disconnected)/ || viewItem =~ /^(database|schema)$/)",
                     "group": "7_data@4"
                 }
             ],
@@ -1001,6 +1003,8 @@
     },
     "dependencies": {
         "mysql2": "^3.26.6",
+        "pg": "8.23.1",
+        "pg-cursor": "2.22.1",
         "sql-formatter": "15.10.0",
         "ssh2": "1.17.0"
     }

@@ -93,6 +93,7 @@
         };
         form.replaceChildren(
             el('h2', {}, m.isNew ? 'New Connection' : 'Edit Connection'),
+            row('Type', select('dialect', m.dialects.map(x => [x.id, x.label]), d.dialect)),
             row('Name', input('name', m.isNew && !m.nameGiven ? '' : d.name, { placeholder: 'user@host' })),
             row('Host', input('host', d.host)),
             row('Port', input('port', d.port, { type: 'number', min: '1', max: '65535' })),
@@ -100,14 +101,14 @@
             row('Password', pw, ''),
             row('', checkbox('savePassword', 'Save password (in the OS keychain via VS Code SecretStorage)',
                 d.savePassword)),
-            row('Default schema', input('database', d.database)),
+            el('div', { id: 'databaseRow' }),
             row('Color', select('color', m.colors.map(c => [c, c || 'none']), d.color),
                 'Tints the explorer icon, the status bar and console tabs.'),
             row('', checkbox('readOnly', 'Read-only (refuse statements that change data)', d.readOnly)),
             row('', checkbox('production', 'Production (ask before statements that change data)', d.production)),
             section('SSL'),
             row('Mode', select('sslMode', m.sslModes.map(s => [s, sslLabels[s] || s]), d.ssl.mode),
-                'Azure Database for MySQL works with "required" or "verify-full" and the default CA bundle.'),
+                'Azure works with "required" or "verify-full" and the default CA bundle.'),
             row('CA file', fileInput('sslCa', d.ssl.ca)),
             row('Client certificate', fileInput('sslCert', d.ssl.cert)),
             row('Client key', fileInput('sslKey', d.ssl.key)),
@@ -115,6 +116,7 @@
             row('', checkbox('sshEnabled', 'Connect through an SSH tunnel', d.ssh.enabled)),
             el('div', { id: 'sshFields' }),
             section('Options'),
+            el('div', { id: 'databaseFilterRow' }),
             row('Schema filter', input('schemaFilter', d.schemaFilter, { placeholder: 'e.g. web_*, !mysql' }),
                 'Comma-separated patterns, * as wildcard, ! to hide. Empty shows all schemas.'),
             row('Connect timeout (s)', input('connectTimeout', d.connectTimeout, { type: 'number', min: '1' })),
@@ -129,6 +131,7 @@
             buttons(),
         );
         buildSsh(m);
+        buildDialect(m);
         $('initSql').value = d.initSql || '';
         $('production').addEventListener('change', () => {
             if ($('production').checked && !$('color').value) {
@@ -136,6 +139,32 @@
             }
         });
         $(m.isNew ? 'name' : 'host').focus();
+    }
+
+    /** Fields that depend on the database type: what "database" means, default port, the database filter. */
+    function buildDialect(m) {
+        const d = m.def;
+        const db = input('database', d.database);
+        const filter = row('Database filter', input('databaseFilter', d.databaseFilter || '',
+            { placeholder: 'e.g. app_*, !postgres' }), 'Which databases the explorer shows. Empty shows all.');
+        $('databaseFilterRow').append(filter);
+        let current = d.dialect;
+        const show = () => {
+            const x = m.dialects.find(o => o.id === $('dialect').value) || m.dialects[0];
+            const pg = x.id === 'postgres';
+            $('databaseRow').replaceChildren(row(pg ? 'Database' : 'Default schema', db,
+                pg ? 'Opened first; the explorer lists all databases of the server.' : ''));
+            db.placeholder = x.database;
+            $('databaseFilterRow').style.display = pg ? '' : 'none';
+            const before = m.dialects.find(o => o.id === current);
+            // a port still at the other type's default follows the type
+            if (before && before.id !== x.id && String($('port').value) === String(before.port)) {
+                $('port').value = x.port;
+            }
+            current = x.id;
+        };
+        $('dialect').addEventListener('change', show);
+        show();
     }
 
     function buildSsh(m) {
@@ -198,6 +227,7 @@
     function collect() {
         return {
             ...init.def,
+            dialect: $('dialect').value,
             name: $('name').value,
             host: $('host').value,
             port: $('port').value,
@@ -214,6 +244,7 @@
                 savePassword: $('sshSave').checked,
             },
             schemaFilter: $('schemaFilter').value,
+            databaseFilter: $('databaseFilter').value,
             connectTimeout: $('connectTimeout').value,
             initSql: $('initSql').value,
             scope: $('scope').value,

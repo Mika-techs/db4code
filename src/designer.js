@@ -13,15 +13,15 @@ let counter = 0;
 
 class Designer {
     /**
-     * @param {object} host  the extension: extensionUri, live(id), config(), log(), copyThroughWebview(),
-     *                       copyAnswered(), newConsole(), schemaChanged(connId, schema)
+     * @param {object} host  the extension: extensionUri, liveOf(def), config(), log(), copyThroughWebview(),
+     *                       copyAnswered(), newConsole(), schemaChanged(def, schema)
      */
     constructor(host, def, schema, table) {
         this.host = host;
         this.def = def;
         this.schema = schema;
         this.table = table; // null for a new table
-        this.id = table ? designerId(def.id, schema, table) : `new:${++counter}`;
+        this.id = table ? designerId(def, schema, table) : `new:${++counter}`;
         this.key = `db4code-designer:${def.id}/${++counter}`;
         this.orig = null;
         this.plan = null;
@@ -48,7 +48,7 @@ class Designer {
     }
 
     get session() {
-        return this.host.live(this.def.id).session;
+        return this.host.liveOf(this.def).session;
     }
 
     post(msg) {
@@ -108,7 +108,7 @@ class Designer {
     }
 
     async load() {
-        const { session, meta } = this.host.live(this.def.id);
+        const { session, meta } = this.host.liveOf(this.def);
         const d = session.dialect;
         const db = await session.metaDb();
         this.orig = this.table ? await d.loadTableModel(db, this.schema, this.table) : d.newTableModel(this.schema);
@@ -124,6 +124,8 @@ class Designer {
             tables,
             fkRules: d.fkRules,
             indexKinds: d.indexKinds,
+            // null keeps the webview's MySQL layout
+            features: d.designerFeatures || null,
         });
     }
 
@@ -149,11 +151,14 @@ class Designer {
         };
         this.post({
             type: 'preview', id: this.plan.id, text: this.plan.text, count: res.statements.length,
-            production: this.def.production, connection: this.def.name,
+            production: this.def.production, connection: this.def.name, transactional: Boolean(d.transactionalDdl),
         });
     }
 
-    /** Runs the previewed statements in order; DDL commits each one, so a failure leaves the earlier ones done. */
+    /**
+     * Runs the previewed statements in order. Where DDL is transactional (PostgreSQL) they run in one transaction,
+     * so a failure applies nothing; elsewhere (MySQL) DDL commits each one and a failure leaves the earlier ones done.
+     */
     async execute(id) {
         if (!this.plan || this.plan.id !== id || this.busy) {
             return;
@@ -161,8 +166,15 @@ class Designer {
         const plan = this.plan;
         this.plan = null;
         this.busy = true;
+        const d = this.session.dialect;
+        const tx = Boolean(d.transactionalDdl);
         let done = 0;
+        let begun = false;
         try {
+            if (tx) {
+                await this.session.change(this.key, d.beginStatement());
+                begun = true;
+            }
             for (const st of plan.statements) {
                 const started = Date.now();
                 await this.session.change(this.key, st.sql);
@@ -171,11 +183,25 @@ class Designer {
                     this.host.log(`${this.def.name} (${Date.now() - started} ms): ${firstLine(st.sql)}`);
                 }
             }
+            if (tx) {
+                await this.session.change(this.key, d.commitStatement());
+                begun = false;
+            }
         } catch (err) {
-            const reason = this.session.dialect.describeError(err).message;
-            this.post({ type: 'error', text: `Statement ${done + 1} of ${plan.statements.length} failed: ${reason}` +
+            const reason = d.describeError(err).message;
+            const n = plan.statements.length;
+            const which = done < n ? `Statement ${done + 1} of ${n} failed` : 'Commit failed';
+            if (tx) {
+                if (begun) {
+                    await this.session.change(this.key, d.rollbackStatement()).catch(() => {});
+                }
+                this.post({ type: 'error', text: `${which}: ${reason}\nNothing was applied: the statements ran in ` +
+                    'one transaction, which was rolled back.' });
+                return;
+            }
+            this.post({ type: 'error', text: `${which}: ${reason}` +
                 (done ? `\nThe ${done} statement${done === 1 ? '' : 's'} before it ran and stay applied.` : '') });
-            this.host.schemaChanged(this.def.id, this.schema);
+            this.host.schemaChanged(this.def, this.schema);
             if (done && this.table) {
                 await this.load().catch(() => {});
             }
@@ -183,13 +209,13 @@ class Designer {
         } finally {
             this.busy = false;
         }
-        this.host.schemaChanged(this.def.id, this.schema);
+        this.host.schemaChanged(this.def, this.schema);
         // a new or renamed table: the designer now shows the table under its name
         if (designers.get(this.id) === this) {
             designers.delete(this.id);
         }
         this.table = plan.newName;
-        this.id = designerId(this.def.id, this.schema, this.table);
+        this.id = designerId(this.def, this.schema, this.table);
         designers.set(this.id, this);
         this.panel.title = `${this.table} (design)`;
         vscode.window.setStatusBarMessage(`Applied to ${this.schema}.${this.table}.`, 4000);
@@ -198,13 +224,14 @@ class Designer {
     }
 }
 
-function designerId(connId, schema, table) {
-    return `${connId}\0${schema}\0${table}`;
+/** One designer per table; with PostgreSQL the same schema and table can exist in several databases. */
+function designerId(def, schema, table) {
+    return `${def.id}\0${def.database || ''}\0${schema}\0${table}`;
 }
 
 /** Opens the designer of a table (or a new table when `table` is null), or shows it when it is open. */
 function openDesigner(host, def, schema, table) {
-    const existing = table ? designers.get(designerId(def.id, schema, table)) : null;
+    const existing = table ? designers.get(designerId(def, schema, table)) : null;
     if (existing) {
         existing.panel.reveal();
         return existing;

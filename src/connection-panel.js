@@ -6,7 +6,7 @@ const vscode = require('vscode');
 const { webviewHtml } = require('./webview-html');
 const { normalize, validate, SSL_MODES, COLORS, SSH_AUTH } = require('./connections');
 const { testConnection } = require('./session');
-const { getDialect } = require('./dialect');
+const { getDialect, dialects } = require('./dialect');
 
 const open = new Map(); // connection id -> panel
 
@@ -62,6 +62,8 @@ async function openConnectionPanel(ctx, def, isNew) {
                         type: 'init', def: draft, isNew, nameGiven: Boolean(def && def.name), hasPassword,
                         hasSshPassword, hasSshPassphrase, sshAuth: SSH_AUTH,
                         sslModes: SSL_MODES, colors: COLORS, workspaceAvailable: ctx.workspaceAvailable,
+                        dialects: Object.values(dialects).map(x => ({ id: x.id, label: x.label,
+                            port: x.defaultPort, database: x.defaultDatabase || '' })),
                     });
                     break;
                 case 'test': {

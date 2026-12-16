@@ -25,6 +25,8 @@ test('row identity: primary key, else the shortest non-null unique key', () => {
     assert.deepStrictEqual(rowIdentity(c, [uc, pk]), { index: 'PRIMARY', columns: ['a', 'b'] });
     assert.deepStrictEqual(rowIdentity(c, [uc, ud, ud1]), { index: 'u_d', columns: ['d'] });
     assert.strictEqual(rowIdentity(c, [uc, expr]), null);
+    // a partial unique index (PostgreSQL) holds only for some rows
+    assert.strictEqual(rowIdentity(c, [{ ...ud1, partial: true }]), null);
     assert.strictEqual(rowIdentity(c, []), null);
 });
 

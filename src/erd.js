@@ -39,7 +39,7 @@ class Diagram {
         });
         webview.onDidReceiveMessage(msg => this.onMessage(msg).catch(err => {
             if (!(err && err.userCancelled)) {
-                this.post({ type: 'error', text: this.host.live(this.def.id).session.dialect.describeError(err)
+                this.post({ type: 'error', text: this.host.liveOf(this.def).session.dialect.describeError(err)
                     .message });
             }
         }));
@@ -57,12 +57,17 @@ class Diagram {
         return this.state.get(VIRTUAL_KEY) || {};
     }
 
+    /** What virtual relations and positions are kept under: the connection, and for PostgreSQL its database. */
+    scopeKey() {
+        return this.host.liveOf(this.def).session.hasDatabases ? `${this.def.id}\0${this.def.database}` : this.def.id;
+    }
+
     virtual() {
-        return this.virtualAll()[this.def.id] || [];
+        return this.virtualAll()[this.scopeKey()] || [];
     }
 
     async setVirtual(list) {
-        await this.state.update(VIRTUAL_KEY, { ...this.virtualAll(), [this.def.id]: list });
+        await this.state.update(VIRTUAL_KEY, { ...this.virtualAll(), [this.scopeKey()]: list });
     }
 
     async onMessage(msg) {
@@ -71,7 +76,7 @@ class Diagram {
                 await this.load(false);
                 break;
             case 'refresh':
-                this.host.live(this.def.id).meta.invalidate(this.schema);
+                this.host.liveOf(this.def).meta.invalidate(this.schema);
                 await this.load(true);
                 break;
             case 'positions': {
@@ -107,7 +112,7 @@ class Diagram {
     }
 
     async loadMeta() {
-        const { meta } = this.host.live(this.def.id);
+        const { meta } = this.host.liveOf(this.def);
         const level = name => meta.level(this.schema, name);
         const [tableInfo, columns, indexes, foreignKeys] = await Promise.all([
             level('tables'), level('columns'), level('indexes'), level('foreignKeys'),
@@ -124,7 +129,7 @@ class Diagram {
             ...virtual.filter(v => v.schema === this.schema && v.refSchema === this.schema),
         ];
         this.tables = pickTables(m.tableInfo.map(t => t.name), this.selected, relations);
-        this.key = diagramKey(this.def.id, this.schema, this.tables);
+        this.key = diagramKey(this.scopeKey(), this.schema, this.tables);
         const data = buildDiagram({ schema: this.schema, tables: this.tables, ...m, virtual });
         const positions = (this.state.get(POSITIONS_KEY) || {})[this.key] || {};
         this.post({ type: keep ? 'data' : 'init', ...data, positions, title: `${this.def.name}: ${this.schema}` });
