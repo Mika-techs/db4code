@@ -211,4 +211,4 @@ function openDiagram(host, def, schema, selected) {
     return new Diagram(host, def, schema, selected);
 }
 
-module.exports = { openDiagram, VIEW_TYPE };
+module.exports = { openDiagram, VIEW_TYPE, VIRTUAL_KEY };

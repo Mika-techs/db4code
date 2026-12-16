@@ -9,6 +9,8 @@ const { split } = require('../../src/splitter');
 const { normalize } = require('../../src/connections');
 const { runStatements, fetchPage } = require('../../src/runner');
 const { rowIdentity, planChanges, submitPlan } = require('../../src/editing');
+const { sourceTable, resultEditInfo } = require('../../src/result-edits');
+const { referencedTargets, matchValues } = require('../../src/navigation');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -183,6 +185,54 @@ for (const server of SERVERS) {
             assert.match(ddl, /CREATE TABLE/);
             const proc = await dialect.showCreate(await session.metaDb(), 'procedure', 'fx', 'two_results');
             assert.match(proc, /PROCEDURE/);
+        });
+
+        await t.test('visual explain, system schemas, editable results, following a key', async () => {
+            const events = [];
+            const res = await runStatements({
+                session, key: 'plan', explain: 'plan',
+                statements: split('SELECT * FROM fx.child c JOIN fx.parent p ON p.a = c.pa AND p.b = c.pb ' +
+                    'ORDER BY c.id', dialect.lex),
+                settings: { resultLimit: 500, confirmDmlWithoutWhere: true }, confirm: async () => true,
+                emit: e => events.push(e),
+            });
+            assert.strictEqual(res.failed, false, JSON.stringify(events.filter(e => e.level === 'error')));
+            const plan = events.find(e => e.type === 'plan').plan;
+            assert.match(plan.root.label, /^Query block #1/);
+            const labels = [];
+            const walk = n => {
+                labels.push(n.label);
+                n.children.forEach(walk);
+            };
+            walk(plan.root);
+            assert.ok(labels.some(l => /^c \(/.test(l)) && labels.some(l => /^p \(/.test(l)), labels.join(' | '));
+
+            const meta = new MetadataCache(dialect, () => session.metaDb());
+            const schemas = await meta.schemas();
+            assert.deepStrictEqual(schemas.filter(x => x.system).map(x => x.name).sort(),
+                ['information_schema', 'mysql', 'performance_schema', 'sys']);
+
+            let cols;
+            await session.run('k', 'SELECT id AS nr, pa, pb, id + 1 AS next FROM fx.child', {
+                onColumns: c => { cols = c; }, onRows: () => {},
+            });
+            const source = sourceTable(cols);
+            assert.deepStrictEqual(source, { schema: 'fx', table: 'child' });
+            const info = resultEditInfo({ columns: cols, source, dialect,
+                tableColumns: await meta.forTable('fx', 'child', 'columns'),
+                indexes: await meta.forTable('fx', 'child', 'indexes') });
+            assert.strictEqual(info.editable, true, info.reason);
+            assert.deepStrictEqual(info.cols.map(c => c && c.source), ['id', 'pa', 'pb', null]);
+
+            await session.change('k', 'INSERT INTO fx.parent VALUES (7, 8)');
+            const [target] = referencedTargets(await meta.level('fx', 'foreignKeys'), 'child', 'pb');
+            const m = matchValues(target, { pa: '7', pb: '8' });
+            const found = [];
+            await session.run('k', `SELECT a, b FROM fx.parent WHERE ${dialect.matchCondition(m.pairs)}`, {
+                onColumns: () => {}, onRows: r => found.push(...r),
+            });
+            assert.deepStrictEqual(found, [['7', '8']]);
+            await session.change('k', 'DELETE FROM fx.parent WHERE a = 7');
         });
 
         await t.test('SELECT SLEEP(60) is cancelled within a second', async () => {

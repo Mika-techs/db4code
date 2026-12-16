@@ -27,12 +27,16 @@ class ResultsView {
         const uriOf = f => view.webview.asWebviewUri(vscode.Uri.joinPath(media, f)).toString();
         view.webview.html = webviewHtml(view.webview, uriOf, {
             title: 'Results',
-            styles: ['common.css', 'grid.css', 'results.css'],
-            scripts: ['grid.js', 'results.js'],
+            styles: ['common.css', 'grid.css', 'edits.css', 'results.css'],
+            scripts: ['grid.js', 'aggregate.js', 'edits.js', 'results.js'],
             body: '<div id="app" data-vscode-context=\'{"preventDefaultContextMenuItems": true}\'></div>',
         });
         view.webview.onDidReceiveMessage(msg => {
             if (msg.type === 'ready') {
+                // a reloaded view starts without pending changes
+                for (const r of this.store.results.values()) {
+                    r.pending = 0;
+                }
                 this.replay();
             } else if (msg.type === 'pin') {
                 this.store.pin(msg.resultId, msg.pinned);

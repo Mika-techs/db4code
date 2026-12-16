@@ -129,7 +129,22 @@
             },
             {
                 "command": "db4code.generateSelect",
-                "title": "Generate SELECT",
+                "title": "SELECT Statement",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.generateInsert",
+                "title": "INSERT Statement",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.generateUpdate",
+                "title": "UPDATE Statement",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.generateDelete",
+                "title": "DELETE Statement",
                 "category": "DB4Code"
             },
             {
@@ -162,9 +177,14 @@
             },
             {
                 "command": "db4code.explainStatement",
-                "title": "Explain Statement",
+                "title": "Explain Plan",
                 "category": "DB4Code",
                 "icon": "$(lightbulb)"
+            },
+            {
+                "command": "db4code.explainRaw",
+                "title": "Explain Plan (Raw)",
+                "category": "DB4Code"
             },
             {
                 "command": "db4code.cancel",
@@ -183,6 +203,12 @@
                 "title": "Show Query History…",
                 "category": "DB4Code",
                 "icon": "$(history)"
+            },
+            {
+                "command": "db4code.gotoObject",
+                "title": "Go to Table or View…",
+                "category": "DB4Code",
+                "icon": "$(search)"
             },
             {
                 "command": "db4code.showOutput",
@@ -237,6 +263,16 @@
             {
                 "command": "db4code.results.recordView",
                 "title": "Toggle Record View",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.results.goToReferenced",
+                "title": "Go to Referenced Row",
+                "category": "DB4Code"
+            },
+            {
+                "command": "db4code.results.showReferencing",
+                "title": "Show Referencing Rows…",
                 "category": "DB4Code"
             },
             {
@@ -399,6 +435,18 @@
                     "when": "false"
                 },
                 {
+                    "command": "db4code.generateInsert",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.generateUpdate",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.generateDelete",
+                    "when": "false"
+                },
+                {
                     "command": "db4code.showDdl",
                     "when": "false"
                 },
@@ -420,6 +468,10 @@
                 },
                 {
                     "command": "db4code.explainStatement",
+                    "when": "editorLangId == sql"
+                },
+                {
+                    "command": "db4code.explainRaw",
                     "when": "editorLangId == sql"
                 },
                 {
@@ -553,6 +605,14 @@
                 {
                     "command": "db4code.results.export",
                     "when": "false"
+                },
+                {
+                    "command": "db4code.results.goToReferenced",
+                    "when": "false"
+                },
+                {
+                    "command": "db4code.results.showReferencing",
+                    "when": "false"
                 }
             ],
             "view/title": [
@@ -565,6 +625,11 @@
                     "command": "db4code.refreshAll",
                     "when": "view == db4code.explorer",
                     "group": "navigation@2"
+                },
+                {
+                    "command": "db4code.gotoObject",
+                    "when": "view == db4code.explorer",
+                    "group": "navigation@0"
                 },
                 {
                     "command": "db4code.showHistory",
@@ -609,7 +674,7 @@
                     "group": "1_open@0"
                 },
                 {
-                    "command": "db4code.generateSelect",
+                    "submenu": "db4code.generate",
                     "when": "view == db4code.explorer && viewItem =~ /^(table|view)$/",
                     "group": "1_open@2"
                 },
@@ -738,6 +803,11 @@
                     "group": "db4code@3"
                 },
                 {
+                    "command": "db4code.explainRaw",
+                    "when": "editorLangId == sql",
+                    "group": "db4code@3"
+                },
+                {
                     "command": "db4code.selectConnection",
                     "when": "editorLangId == sql",
                     "group": "db4code@4"
@@ -766,17 +836,17 @@
                 },
                 {
                     "command": "db4code.table.editCell",
-                    "when": "webviewId == 'db4code.tableEditor' && webviewSection == 'grid' && editable",
+                    "when": "(webviewId == 'db4code.results' || webviewId == 'db4code.tableEditor') && webviewSection == 'grid' && editable",
                     "group": "0_edit@1"
                 },
                 {
                     "command": "db4code.table.setNull",
-                    "when": "webviewId == 'db4code.tableEditor' && webviewSection == 'grid' && editable",
+                    "when": "(webviewId == 'db4code.results' || webviewId == 'db4code.tableEditor') && webviewSection == 'grid' && editable",
                     "group": "0_edit@2"
                 },
                 {
                     "command": "db4code.table.setDefault",
-                    "when": "webviewId == 'db4code.tableEditor' && webviewSection == 'grid' && editable",
+                    "when": "(webviewId == 'db4code.results' || webviewId == 'db4code.tableEditor') && webviewSection == 'grid' && editable",
                     "group": "0_edit@3"
                 },
                 {
@@ -786,33 +856,43 @@
                 },
                 {
                     "command": "db4code.table.addRow",
-                    "when": "webviewId == 'db4code.tableEditor' && webviewSection == 'grid' && editable",
+                    "when": "(webviewId == 'db4code.results' || webviewId == 'db4code.tableEditor') && webviewSection == 'grid' && editable",
                     "group": "3_rows@1"
                 },
                 {
                     "command": "db4code.table.cloneRow",
-                    "when": "webviewId == 'db4code.tableEditor' && webviewSection == 'grid' && editable",
+                    "when": "(webviewId == 'db4code.results' || webviewId == 'db4code.tableEditor') && webviewSection == 'grid' && editable",
                     "group": "3_rows@2"
                 },
                 {
                     "command": "db4code.table.deleteRows",
-                    "when": "webviewId == 'db4code.tableEditor' && webviewSection == 'grid' && editable",
+                    "when": "(webviewId == 'db4code.results' || webviewId == 'db4code.tableEditor') && webviewSection == 'grid' && editable",
                     "group": "3_rows@3"
                 },
                 {
                     "command": "db4code.table.revertSelected",
-                    "when": "webviewId == 'db4code.tableEditor' && webviewSection == 'grid' && editable",
+                    "when": "(webviewId == 'db4code.results' || webviewId == 'db4code.tableEditor') && webviewSection == 'grid' && editable",
                     "group": "4_submit@1"
                 },
                 {
                     "command": "db4code.table.submit",
-                    "when": "webviewId == 'db4code.tableEditor' && webviewSection == 'grid' && editable",
+                    "when": "(webviewId == 'db4code.results' || webviewId == 'db4code.tableEditor') && webviewSection == 'grid' && editable",
                     "group": "4_submit@2"
                 },
                 {
                     "command": "db4code.results.export",
                     "when": "webviewId == 'db4code.results' && webviewSection == 'grid'",
                     "group": "1_copy@3"
+                },
+                {
+                    "command": "db4code.results.goToReferenced",
+                    "when": "(webviewId == 'db4code.results' || webviewId == 'db4code.tableEditor') && webviewSection == 'grid' && fkNavigation",
+                    "group": "5_nav@1"
+                },
+                {
+                    "command": "db4code.results.showReferencing",
+                    "when": "(webviewId == 'db4code.results' || webviewId == 'db4code.tableEditor') && webviewSection == 'grid' && fkNavigation",
+                    "group": "5_nav@2"
                 }
             ],
             "db4code.results.copyAs": [
@@ -851,6 +931,27 @@
                     "when": "resourceExtname == .sql",
                     "group": "db4code@1"
                 }
+            ],
+            "db4code.generate": [
+                {
+                    "command": "db4code.generateSelect",
+                    "group": "1@1"
+                },
+                {
+                    "command": "db4code.generateInsert",
+                    "when": "viewItem == table",
+                    "group": "1@2"
+                },
+                {
+                    "command": "db4code.generateUpdate",
+                    "when": "viewItem == table",
+                    "group": "1@3"
+                },
+                {
+                    "command": "db4code.generateDelete",
+                    "when": "viewItem == table",
+                    "group": "1@4"
+                }
             ]
         },
         "keybindings": [
@@ -875,6 +976,11 @@
                 "command": "db4code.explainStatement",
                 "key": "alt+enter",
                 "when": "editorTextFocus && editorLangId == sql"
+            },
+            {
+                "command": "db4code.gotoObject",
+                "key": "ctrl+alt+shift+n",
+                "mac": "cmd+alt+shift+n"
             }
         ],
         "configuration": {
@@ -998,6 +1104,10 @@
             {
                 "id": "db4code.results.copyAs",
                 "label": "Copy As"
+            },
+            {
+                "id": "db4code.generate",
+                "label": "Generate"
             }
         ]
     },

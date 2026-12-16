@@ -37,6 +37,12 @@
   sequences and materialized views; consoles with `search_path`, dollar-quoted bodies and `$1` parameters; results
   read through a cursor; table editor; completion; designer with identity columns and index methods, applied in one
   transaction; ER diagram; export; dump built in (enums and domains included) or with `pg_dump`; CSV import; SSH.
+- IntelliJ parity (M8): console results of one table that include its key can be edited in place (same keys,
+  preview and transaction as the table editor); **Go to Referenced Row** / **Show Referencing Rows…** in results and
+  the table editor, also through virtual relations; sum, average, minimum, maximum and count of the selected cells
+  under every grid, exact for DECIMAL and BIGINT; **Explain** shows the plan as a tree with costs, rows and marked
+  full scans (**Explain Plan (Raw)** keeps the grid); **Go to Table or View…** (`Ctrl+Alt+Shift+N`) across the
+  connected databases; **Generate INSERT / UPDATE / DELETE** next to SELECT, with `:column` parameters.
 - `F5` runs the whole SQL file. "Run" / "Explain" lenses show in every SQL file; the first Run in a file without a
   connection asks for one. Clicking the connection in the status bar starts with the schemas of that connection.
 

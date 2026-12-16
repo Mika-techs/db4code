@@ -16,6 +16,8 @@ const { tokenize } = require('../../src/tokenizer');
 const { normalize } = require('../../src/connections');
 const { runStatements, fetchPage } = require('../../src/runner');
 const { rowIdentity, planChanges, submitPlan } = require('../../src/editing');
+const { sourceTable, resultEditInfo } = require('../../src/result-edits');
+const { referencingTargets, matchValues } = require('../../src/navigation');
 const { Output } = require('../../src/export/output');
 const { exportQuery } = require('../../src/export/run');
 const { runSqlFile } = require('../../src/sqlfile');
@@ -451,6 +453,53 @@ for (const server of PG_SERVERS) {
                 [4, 3, 1, 4]);
             assert.deepStrictEqual(await rows('SELECT id, name, amount FROM ex.imp ORDER BY id'),
                 [['1', 'a;b', '1.50'], ['2', null, '2.00'], ['4', 'multi\nline', null]]);
+        });
+
+        await t.test('visual explain, system schemas, editable results, following a key', async () => {
+            const events = [];
+            const res = await runStatements({
+                session, key: 'plan', explain: 'plan',
+                statements: split('SELECT * FROM fx.child c JOIN fx.parent p ON p.a = c.pa AND p.b = c.pb ' +
+                    'WHERE c.note IS NOT NULL ORDER BY c.id', dialect.lex),
+                settings: { resultLimit: 500, confirmDmlWithoutWhere: true }, confirm: async () => true,
+                emit: e => events.push(e),
+            });
+            assert.strictEqual(res.failed, false, JSON.stringify(events.filter(e => e.level === 'error')));
+            const plan = events.find(e => e.type === 'plan').plan;
+            assert.ok(plan.maxCost > 0);
+            const labels = [];
+            const walk = n => {
+                labels.push(n.label);
+                n.children.forEach(walk);
+            };
+            walk(plan.root);
+            assert.ok(labels.some(l => / on child c\b/.test(l)), labels.join(' | '));
+
+            const meta = new MetadataCache(dialect, () => session.metaDb());
+            const schemas = await meta.schemas();
+            assert.deepStrictEqual(schemas.filter(x => x.system).map(x => x.name), ['information_schema',
+                'pg_catalog']);
+
+            let cols;
+            await session.run('k', 'SELECT note, id, length(note) AS len FROM fx.child', {
+                onColumns: c => { cols = c; }, onRows: () => {}, onOk() {},
+            });
+            const source = sourceTable(cols);
+            assert.deepStrictEqual(source, { schema: 'fx', table: 'child' });
+            const info = resultEditInfo({ columns: cols, source, dialect,
+                tableColumns: await meta.forTable('fx', 'child', 'columns'),
+                indexes: await meta.forTable('fx', 'child', 'indexes') });
+            assert.strictEqual(info.editable, true, info.reason);
+            assert.deepStrictEqual(info.cols.map(c => c && c.source), ['note', 'id', null]);
+
+            await exec('INSERT INTO fx.parent VALUES (70, 80)');
+            await exec('INSERT INTO fx.child (pa, pb, note) VALUES (70, 80, \'nav\')');
+            const [target] = referencingTargets(await meta.level('fx', 'foreignKeys'), 'fx', 'parent', 'a');
+            assert.strictEqual(target.table, 'child');
+            const m = matchValues(target, { a: '70', b: '80' });
+            const found = await rows(`SELECT note FROM fx.child WHERE ${dialect.matchCondition(m.pairs)}`);
+            assert.deepStrictEqual(found, [['nav']]);
+            await exec('DELETE FROM fx.parent WHERE a = 70');
         });
 
         await t.test('results page, sort by position and filter on the server', async () => {

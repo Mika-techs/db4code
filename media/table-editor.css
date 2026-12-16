@@ -53,39 +53,6 @@ button.secondary.primary:not(:disabled):hover {
     background: var(--vscode-button-hoverBackground, #1177bb);
 }
 
-.banner {
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 4px 8px;
-    white-space: pre-wrap;
-    border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
-}
-
-.banner-text {
-    flex: 1;
-}
-
-.banner.error {
-    color: var(--vscode-errorForeground, #f48771);
-    background: var(--vscode-inputValidation-errorBackground, rgba(90, 29, 29, 0.6));
-}
-
-.banner.info, .info-banner {
-    color: var(--vscode-foreground, #ccc);
-    background: var(--vscode-inputValidation-infoBackground, rgba(6, 57, 99, 0.6));
-}
-
-.banner-close {
-    cursor: pointer;
-    padding: 0 4px;
-    border-radius: 3px;
-}
-
-.banner-close:hover {
-    background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, 0.31));
-}
-
 .filter {
     display: flex;
     align-items: center;
@@ -114,40 +81,4 @@ button.secondary.primary:not(:disabled):hover {
 .grid-host {
     flex: 1;
     min-height: 0;
-}
-
-/* pending changes */
-
-.grid-cell.changed:not(.sel) {
-    background: var(--vscode-merge-incomingContentBackground, rgba(64, 166, 255, 0.2));
-}
-
-.grid-cell.changed {
-    box-shadow: inset 2px 0 0 var(--vscode-editorGutter-modifiedBackground, #1b81a8);
-}
-
-.row-new .grid-cell:not(.sel):not(.grid-rownum) {
-    background: var(--vscode-diffEditor-insertedLineBackground, rgba(155, 185, 85, 0.2));
-}
-
-.row-new .grid-rownum {
-    box-shadow: inset 3px 0 0 var(--vscode-editorGutter-addedBackground, #487e02);
-}
-
-.row-deleted .grid-cell:not(.grid-rownum) {
-    text-decoration: line-through;
-    opacity: 0.7;
-}
-
-.row-deleted .grid-cell:not(.sel):not(.grid-rownum) {
-    background: var(--vscode-diffEditor-removedLineBackground, rgba(255, 0, 0, 0.2));
-}
-
-.row-deleted .grid-rownum {
-    box-shadow: inset 3px 0 0 var(--vscode-editorGutter-deletedBackground, #f14c4c);
-}
-
-.grid-cell.invalid {
-    outline: 1px solid var(--vscode-inputValidation-errorBorder, #be1100);
-    outline-offset: -1px;
 }

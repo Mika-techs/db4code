@@ -24,8 +24,9 @@ class TableEditor {
      * @param {string} schema
      * @param {string} table
      * @param {'table'|'view'} kind
+     * @param {{where?: string}} [opts]  where: the first load's filter (following a foreign key)
      */
-    constructor(host, def, schema, table, kind) {
+    constructor(host, def, schema, table, kind, opts = {}) {
         this.host = host;
         this.def = def;
         this.schema = schema;
@@ -38,7 +39,7 @@ class TableEditor {
         this.editable = false;
         this.sql = '';
         this.orderBy = [];
-        this.where = '';
+        this.where = opts.where || '';
         this.loaded = 0;
         this.pending = []; // the webview's pending changes, mirrored for closing the tab
         this.plan = null;
@@ -55,8 +56,8 @@ class TableEditor {
         const uriOf = f => webview.asWebviewUri(vscode.Uri.joinPath(media, f)).toString();
         webview.html = webviewHtml(webview, uriOf, {
             title: table,
-            styles: ['common.css', 'grid.css', 'table-editor.css'],
-            scripts: ['grid.js', 'table-editor.js'],
+            styles: ['common.css', 'grid.css', 'edits.css', 'table-editor.css'],
+            scripts: ['grid.js', 'aggregate.js', 'edits.js', 'table-editor.js'],
             body: '<div id="app" data-vscode-context=\'{"preventDefaultContextMenuItems": true}\'></div>',
         });
         webview.onDidReceiveMessage(msg => this.onMessage(msg).catch(err => this.showError(err)));
@@ -145,6 +146,10 @@ class TableEditor {
             case 'copyData':
                 await this.host.copyAs(msg, this);
                 break;
+            case 'navigate':
+                await this.host.followKey({ def: this.def, schema: this.schema, table: this.table,
+                    column: msg.column, values: msg.values, direction: msg.direction, report: this });
+                break;
             case 'copyReady':
             case 'copied':
                 this.host.copyAnswered(msg);
@@ -201,6 +206,16 @@ class TableEditor {
             settings: { nullDisplay: this.host.config().nullDisplay },
         });
         await this.load(0, Math.max(this.host.config().pageSize, this.loaded));
+    }
+
+    /** Shows the rows matching `where` (following a foreign key into an editor that is open already). */
+    async applyWhere(where) {
+        this.panel.reveal();
+        if (where === this.where || !(await this.discardOk(this.pending.length))) {
+            return;
+        }
+        this.where = where;
+        await this.load(0, this.host.config().pageSize);
     }
 
     /** Asks before reloading over pending changes. */
@@ -413,14 +428,21 @@ function editorId(def, schema, table) {
     return `${def.id}\0${def.database || ''}\0${schema}\0${table}`;
 }
 
-/** Opens the table editor of a table, or shows it when it is open already. */
-function openTableEditor(host, def, schema, table, kind) {
+/**
+ * Opens the table editor of a table, or shows it when it is open already. `opts.where` filters the rows (an open
+ * editor takes it over after asking about pending changes).
+ */
+function openTableEditor(host, def, schema, table, kind, opts = {}) {
     const existing = editors.get(editorId(def, schema, table));
     if (existing) {
-        existing.panel.reveal();
+        if (opts.where !== undefined) {
+            existing.applyWhere(opts.where).catch(err => existing.showError(err));
+        } else {
+            existing.panel.reveal();
+        }
         return existing;
     }
-    const ed = new TableEditor(host, def, schema, table, kind === 'view' ? 'view' : 'table');
+    const ed = new TableEditor(host, def, schema, table, kind === 'view' ? 'view' : 'table', opts);
     editors.set(ed.id, ed);
     return ed;
 }

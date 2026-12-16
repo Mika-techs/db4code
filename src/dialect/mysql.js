@@ -8,6 +8,7 @@ const mysql = require('mysql2');
 const sqlFormatter = require('sql-formatter');
 const { tokenize, significant } = require('../tokenizer');
 const common = require('./common');
+const { parseMysqlPlan } = require('./plan');
 
 const Q = '`'; // backtick, spelled out so code outside this file can be checked for stray quoting
 
@@ -419,9 +420,12 @@ function kindOfTable(type) {
     return 'table';
 }
 
+const SYSTEM_SCHEMAS = new Set(['information_schema', 'mysql', 'performance_schema', 'sys']);
+
 async function listSchemas(db) {
     const r = await db.query('SELECT SCHEMA_NAME AS name FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME');
-    return r.rows.map(x => ({ name: String(x.name) }));
+    // system: the server's own schemas, left out where only user objects matter (Go to Object)
+    return r.rows.map(x => ({ name: String(x.name), system: SYSTEM_SCHEMAS.has(String(x.name).toLowerCase()) }));
 }
 
 async function listTables(db, schema) {
@@ -675,6 +679,11 @@ function parseUse(tokens) {
 
 function explain(sql) {
     return 'EXPLAIN ' + sql;
+}
+
+/** EXPLAIN whose single value is the plan as JSON, for the visual plan. */
+function explainPlan(sql) {
+    return 'EXPLAIN FORMAT=JSON ' + sql;
 }
 
 function selectFrom(schema, table, columns) {
@@ -1070,11 +1079,13 @@ UNHEX UNIX_TIMESTAMP UPPER UTC_DATE UTC_TIMESTAMP UUID UUID_SHORT VARIANCE VERSI
 const { identNeedsQuote, writeIdent } = common.names({
     quoteIdent, keywords: () => keywords, plain: /^[A-Za-z_$][A-Za-z0-9_$]*$/,
 });
+const generate = common.templates({ quoteIdent, qualify, sqlLiteral });
 
 const ddl = require('./mysql-ddl')({ quoteIdent, quoteString, qualify, writeIdent });
 
 module.exports = {
     ...ddl,
+    ...generate,
     id: 'mysql',
     label: 'MySQL / MariaDB',
     defaultPort: 3306,
@@ -1112,6 +1123,8 @@ module.exports = {
     isPlainSelect,
     pageQuery,
     explain,
+    explainPlan,
+    parsePlan: parseMysqlPlan,
     selectFrom,
     beginStatement,
     editKind,

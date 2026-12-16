@@ -5,6 +5,10 @@
 const { tokenize } = require('./tokenizer');
 const { toRow } = require('./values');
 
+function newId() {
+    return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 function firstLine(sql) {
     const line = sql.split('\n').find(l => l.trim()) || '';
     return line.length > 80 ? line.slice(0, 79) + '…' : line;
@@ -23,7 +27,7 @@ function firstLine(sql) {
  * @param {(schema: string) => void} [p.onSchema]  called after a `USE`
  * @param {(sql: string, ms: number) => void} [p.logSql]
  * @param {() => boolean} [p.isCancelled]
- * @param {boolean} [p.explain]
+ * @param {false|'plan'|'raw'} [p.explain]  'plan': EXPLAIN as JSON, shown as a tree; 'raw': EXPLAIN as a grid
  * @param {import('./values').BlobStore} [p.blobs]  keeps full byte values for opening and saving
  */
 async function runStatements(p) {
@@ -35,7 +39,8 @@ async function runStatements(p) {
         if (p.isCancelled && p.isCancelled()) {
             break;
         }
-        let sql = p.explain ? dialect.explain(stmt.text) : stmt.text;
+        const planMode = p.explain === 'plan';
+        let sql = planMode ? dialect.explainPlan(stmt.text) : p.explain ? dialect.explain(stmt.text) : stmt.text;
         const tokens = tokenize(sql, dialect.lex);
         const readOnly = dialect.isReadOnlyStatement(tokens);
         if (def.readOnly && !readOnly) {
@@ -74,6 +79,7 @@ async function runStatements(p) {
         let current = null;
         let rowCount = 0;
         let affected = null;
+        const planRows = [];
         const finishCurrent = () => {
             if (current) {
                 const truncated = limited && current.rows > settings.resultLimit;
@@ -86,12 +92,19 @@ async function runStatements(p) {
             await session.run(p.key, sql, {
                 schema: p.schema,
                 onColumns: columns => {
+                    if (planMode) {
+                        return;
+                    }
                     finishCurrent();
-                    current = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, rows: 0 };
+                    current = { id: newId(), rows: 0 };
                     p.emit({ type: 'result-start', resultId: current.id, sql: stmt.text, line: stmt.line, columns,
                         sortable });
                 },
                 onRows: rows => {
+                    if (planMode) {
+                        planRows.push(...rows);
+                        return;
+                    }
                     let send = rows;
                     if (limited) {
                         const room = settings.resultLimit - current.rows;
@@ -111,6 +124,22 @@ async function runStatements(p) {
             const ms = Date.now() - started;
             if (p.logSql) {
                 p.logSql(stmt.text, ms);
+            }
+            if (planMode) {
+                const raw = planRows.map(r => r[0]).filter(v => v !== null && v !== undefined).map(String).join('\n');
+                let plan;
+                try {
+                    plan = dialect.parsePlan(raw);
+                } catch (err) {
+                    p.emit({ type: 'message', level: 'error', line: stmt.line, sql: stmt.text,
+                        text: `The plan could not be read (${err.message}). Use Explain Plan (Raw) instead.` });
+                    return { ok, failed: true };
+                }
+                p.emit({ type: 'plan', resultId: newId(), sql: stmt.text, line: stmt.line, plan, raw, ms });
+                p.emit({ type: 'message', level: 'info', line: stmt.line, sql: stmt.text,
+                    text: `Plan in ${ms} ms` });
+                ok++;
+                continue;
             }
             if (session.noteStatement) {
                 session.noteStatement(p.key, dialect.transactionEffect(tokens), readOnly);

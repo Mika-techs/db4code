@@ -42,3 +42,18 @@ test('messages are capped', () => {
     assert.strictEqual(s.messages.length, 1000);
     assert.strictEqual(s.messages[0].text, '5');
 });
+
+test('plans are results too; edit info and pending counts are kept per result', () => {
+    const s = new ResultStore();
+    s.add({ type: 'plan', resultId: 'p1', plan: {}, raw: '{}' });
+    s.add(start('r1'));
+    s.add({ type: 'result-editable', resultId: 'r1', edit: { editable: true } });
+    s.setPending('r1', 3);
+    assert.deepStrictEqual(s.unpinnedWithChanges().map(r => r.id), ['r1']);
+    s.pin('r1', true);
+    assert.deepStrictEqual(s.unpinnedWithChanges(), []);
+    s.add({ type: 'result-reset', resultId: 'r1', columns: [{ name: 'a' }] });
+    assert.strictEqual(s.get('r1').pending, 0);
+    assert.deepStrictEqual(s.snapshot().results.map(r => [r.events[0].type, r.edit]),
+        [['plan', null], ['result-start', { editable: true }]]);
+});

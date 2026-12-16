@@ -30,7 +30,10 @@ const { FORMATS, formatCopy } = require('./copy-formats');
 const { findParams, paramNames, substitute } = require('./params');
 const { SqlLanguage } = require('./language');
 const { openDesigner } = require('./designer');
-const { openDiagram } = require('./erd');
+const { rowIdentity, planChanges, previewText, submitPlan, summarize } = require('./editing');
+const { sourceTable, resultEditInfo } = require('./result-edits');
+const { openDiagram, VIRTUAL_KEY } = require('./erd');
+const { referencedTargets, referencingTargets, matchValues, rowOfTable } = require('./navigation');
 const { openTableEditor, activeTableEditor, tableEditorsOf, VIEW_TYPE: TABLE_VIEW } = require('./table-editor');
 
 const BINDINGS_KEY = 'db4code.bindings';
@@ -506,7 +509,8 @@ class Extension {
     }
 
     /**
-     * Runs from an editor. `mode`: 'statement' (cursor or selection), 'script' (all, or the selection), 'explain'.
+     * Runs from an editor. `mode`: 'statement' (cursor or selection), 'script' (all, or the selection), 'explain'
+     * (the plan as a tree), 'explainRaw' (EXPLAIN as a grid).
      * `offset` picks a statement (CodeLens) instead of the cursor.
      */
     async run(editor, mode, offset) {
@@ -547,7 +551,7 @@ class Extension {
             return;
         }
         statements = await this.fillParams(key, statements, lex);
-        if (!statements) {
+        if (!statements || !(await this.dropEditsOk())) {
             return;
         }
 
@@ -563,7 +567,7 @@ class Extension {
                 key,
                 schema: b.schema || undefined,
                 statements,
-                explain: mode === 'explain',
+                explain: mode === 'explain' ? 'plan' : mode === 'explainRaw' ? 'raw' : false,
                 settings,
                 blobs: this.blobs,
                 confirm: async (message, action) =>
@@ -584,6 +588,10 @@ class Extension {
                             sql: e.sql,
                             orderBy: [], where: '',
                         };
+                        if (e.sortable) {
+                            this.checkEditable(e.resultId, l, e.columns).catch(err =>
+                                this.log(`Editability of a result: ${err && err.message}`));
+                        }
                     }
                 },
                 record: e => {
@@ -726,6 +734,138 @@ class Extension {
             this.setRunning(spec.uri, false);
             this.results.post({ type: 'run-end' });
         }
+    }
+
+    // ---------------------------------------------------------------- editing results in place
+
+    /** Asks before a new run drops result tabs that hold pending changes. */
+    async dropEditsOk() {
+        const list = this.results.store.unpinnedWithChanges();
+        if (!list.length) {
+            return true;
+        }
+        const n = list.reduce((sum, r) => sum + r.pending, 0);
+        const go = await vscode.window.showWarningMessage(
+            `Discard ${n} pending change${n === 1 ? '' : 's'} in the results?`,
+            { modal: true, detail: 'A new run replaces the result tabs that are not pinned. Submit the changes or ' +
+                'pin the tab to keep them.' }, 'Discard');
+        return go === 'Discard';
+    }
+
+    /**
+     * Tells the results view whether a result can be edited in place: a plain SELECT of one table whose key columns
+     * it includes. Results of several tables, or computed only, get nothing.
+     */
+    async checkEditable(resultId, l, columns) {
+        const source = sourceTable(columns);
+        if (!source || !source.schema) {
+            return;
+        }
+        const [tableColumns, indexes, tables] = await Promise.all([
+            l.meta.forTable(source.schema, source.table, 'columns'),
+            l.meta.forTable(source.schema, source.table, 'indexes'),
+            l.meta.level(source.schema, 'tables'),
+        ]);
+        const t = tables.find(x => x.name === source.table);
+        const info = resultEditInfo({
+            columns, source, tableColumns, indexes, dialect: l.session.dialect,
+            isView: Boolean(t && t.kind === 'view'),
+            readOnlyReason: l.def.readOnly ? `Read-only: "${l.def.name}" is a read-only connection.` : '',
+        });
+        if (!this.results.store.get(resultId)) {
+            return; // the tab was closed or replaced meanwhile
+        }
+        this.results.post({ type: 'result-editable', resultId, edit: info });
+    }
+
+    /** Full bytes of a byte cell: from its preview when complete, else from the BlobStore. */
+    resolveBytes(cell) {
+        if (typeof cell.hex === 'string' && cell.hex.length === cell.size * 2) {
+            return Buffer.from(cell.hex, 'hex');
+        }
+        return cell.ref ? this.blobs.get(cell.ref) : null;
+    }
+
+    /** Checks the pending changes of a result and shows the statements they turn into. */
+    prepareResultEdits(msg) {
+        const r = this.results.store.get(msg.resultId);
+        if (!r || !r.edit || !r.edit.editable || !r.spec || !msg.changes || !msg.changes.length) {
+            return;
+        }
+        const def = this.store.get(r.spec.connectionId);
+        if (!def) {
+            vscode.window.showWarningMessage('The connection of this result no longer exists.');
+            return;
+        }
+        const d = this.live(r.spec.connectionId, r.spec.database).session.dialect;
+        const plan = planChanges({
+            dialect: d, schema: r.edit.schema, table: r.edit.table, columns: r.edit.columns, key: r.edit.keyCols,
+            changes: msg.changes, resolveBytes: cell => this.resolveBytes(cell),
+        });
+        if (plan.errors.length) {
+            this.results.request({ type: 'invalid', resultId: r.id, errors: plan.errors });
+            return;
+        }
+        r.plan = { id: (r.plan ? r.plan.id : 0) + 1, statements: plan.statements,
+            text: previewText(plan.statements, d), summary: summarize(msg.changes) };
+        this.results.request({ type: 'preview', resultId: r.id, id: r.plan.id, text: r.plan.text,
+            summary: r.plan.summary, count: plan.statements.length, title: r.edit.title, connection: def.name,
+            production: def.production });
+    }
+
+    /**
+     * Runs the previewed statements in one transaction on a connection of their own (an open transaction of the
+     * console stays apart), then loads the result again.
+     */
+    async submitResultEdits(msg) {
+        const r = this.results.store.get(msg.resultId);
+        if (!r || !r.plan || r.plan.id !== msg.id || !r.spec) {
+            return;
+        }
+        const plan = r.plan;
+        r.plan = null;
+        const l = this.live(r.spec.connectionId, r.spec.database);
+        const key = `${r.spec.uri}#edits`;
+        let res;
+        try {
+            res = await submitPlan({ session: l.session, key, statements: plan.statements,
+                logSql: (sql, ms) => {
+                    if (config().log !== 'off') {
+                        this.log(`${l.def.name} (${ms} ms): ${config().log === 'all' ? sql : firstLine(sql)}`);
+                    }
+                } });
+        } finally {
+            await l.session.closeConsole(key).catch(() => {});
+        }
+        if (!res.ok) {
+            this.results.request({ type: 'submitFailed', resultId: r.id, rowId: res.rowId, message: res.message });
+            return;
+        }
+        this.results.store.setPending(r.id, 0);
+        this.results.request({ type: 'submitted', resultId: r.id, summary: plan.summary });
+        vscode.window.setStatusBarMessage(`Submitted to ${r.edit.title}: ${plan.summary}.`, 4000);
+        await this.refetch(r.id, false, r.spec.orderBy, r.spec.where);
+    }
+
+    /** Follows a foreign key from a row of a console result (its columns name their table). */
+    async followKeyFromResult(msg) {
+        const r = this.results.store.get(msg.resultId);
+        if (!r || !r.spec) {
+            return;
+        }
+        const columns = r.events[0].columns || [];
+        const row = rowOfTable(columns, msg.row, msg.col);
+        if (!row) {
+            vscode.window.showInformationMessage('This column is computed by the query; it has no table to follow.');
+            return;
+        }
+        const def = this.scoped(this.store.get(r.spec.connectionId), r.spec.database);
+        if (!def) {
+            return;
+        }
+        const schema = row.schema || r.spec.schema || def.database;
+        await this.followKey({ def, schema, table: row.table, column: row.column, values: row.values,
+            direction: msg.direction });
     }
 
     /** Formats cells a webview selected and puts them on the clipboard through that webview. */
@@ -885,7 +1025,41 @@ class Extension {
         } else if (msg.type === 'fetchMore') {
             await this.refetch(msg.resultId, true);
         } else if (msg.type === 'refetch') {
+            if (msg.pending) {
+                const go = await vscode.window.showWarningMessage(
+                    `Discard ${msg.pending} pending change${msg.pending === 1 ? '' : 's'} in this result?`,
+                    { modal: true, detail: 'Sorting or filtering loads the rows again.' }, 'Discard');
+                if (go !== 'Discard') {
+                    this.results.request({ type: 'refetchCancelled', resultId: msg.resultId });
+                    return;
+                }
+            }
             await this.refetch(msg.resultId, false, msg.orderBy, msg.where);
+        } else if (msg.type === 'pending') {
+            this.results.store.setPending(msg.resultId, msg.count);
+        } else if (msg.type === 'submitEdits') {
+            this.prepareResultEdits(msg);
+        } else if (msg.type === 'confirmSubmit') {
+            await this.submitResultEdits(msg);
+        } else if (msg.type === 'cancelSubmit') {
+            const r = this.results.store.get(msg.resultId);
+            if (r) {
+                r.plan = null;
+            }
+        } else if (msg.type === 'copySql') {
+            const r = this.results.store.get(msg.resultId);
+            if (r && r.plan) {
+                await this.copyThroughWebview(r.plan.text);
+            }
+        } else if (msg.type === 'confirmClose') {
+            const go = await vscode.window.showWarningMessage(
+                `Close the result with ${msg.count} pending change${msg.count === 1 ? '' : 's'}?`,
+                { modal: true, detail: 'The changes are discarded.' }, 'Discard');
+            if (go === 'Discard') {
+                this.results.request({ type: 'closeConfirmed', resultId: msg.resultId });
+            }
+        } else if (msg.type === 'navigate') {
+            await this.followKeyFromResult(msg);
         }
     }
 
@@ -1162,8 +1336,92 @@ class Extension {
         this.explorer.refresh();
     }
 
-    openTable(def, schema, table, kind) {
-        return openTableEditor(this, def, schema, table, kind);
+    openTable(def, schema, table, kind, opts) {
+        return openTableEditor(this, def, schema, table, kind, opts);
+    }
+
+    /** Declared foreign keys of a schema plus the virtual relations drawn in ER diagrams of the connection. */
+    async foreignKeys(def, schema) {
+        const { meta, session } = this.liveOf(def);
+        const scope = session.hasDatabases ? `${def.id}\0${def.database}` : def.id;
+        const virtual = ((this.context.globalState.get(VIRTUAL_KEY) || {})[scope] || [])
+            .filter(v => v.schema === schema).map(v => ({ ...v, name: 'virtual relation' }));
+        return [...await meta.level(schema, 'foreignKeys'), ...virtual];
+    }
+
+    /**
+     * Follows a foreign key from a row: to the row it references, or to the rows referencing it (in the same schema).
+     * Opens the table editor of that table filtered to the matching rows.
+     * @param {{def: object, schema: string, table: string, column: string, values: Object<string, any>,
+     *     direction: 'referenced'|'referencing'}} p
+     */
+    async followKey(p) {
+        const d = this.liveOf(p.def).session.dialect;
+        const fks = await this.foreignKeys(p.def, p.schema);
+        const targets = p.direction === 'referenced' ? referencedTargets(fks, p.table, p.column)
+            : referencingTargets(fks, p.schema, p.table, p.column);
+        if (!targets.length) {
+            vscode.window.showInformationMessage(p.direction === 'referenced'
+                ? `${p.column} is not part of a foreign key of ${p.table}.`
+                : `No table in ${p.schema} references ${p.table}.`);
+            return;
+        }
+        let target = targets[0];
+        if (targets.length > 1) {
+            const pick = await vscode.window.showQuickPick(targets.map(t => ({
+                label: t.label, description: t.fk.name, target: t,
+            })), { placeHolder: p.direction === 'referenced' ? 'Go to the row referenced through'
+                : 'Show the rows of' });
+            if (!pick) {
+                return;
+            }
+            target = pick.target;
+        }
+        const m = matchValues(target, p.values);
+        if (m.error) {
+            vscode.window.showInformationMessage(m.error);
+            return;
+        }
+        const pairs = [];
+        for (const x of m.pairs) {
+            let value = x.value;
+            if (value && typeof value === 'object') {
+                // bytes: the webview has a preview, the host keeps the full value while it is in memory
+                const buf = value.ref ? this.blobs.get(value.ref) : null;
+                if (!buf && !(value.hex && value.hex.length >= value.size * 2)) {
+                    vscode.window.showWarningMessage('The key value is no longer in memory. Reload and try again.');
+                    return;
+                }
+                value = { hex: buf ? buf.toString('hex') : value.hex };
+            }
+            pairs.push({ column: x.column, value });
+        }
+        this.openTable(p.def, target.schema, target.table, 'table', { where: d.matchCondition(pairs) });
+    }
+
+    /**
+     * Opens a console with a SELECT, INSERT, UPDATE or DELETE of a table. Values are `:column` parameters, so running
+     * it asks for them; UPDATE and DELETE match the row by its key (all columns when the table has none).
+     */
+    async generate(node, kind) {
+        const def = this.defOf(node);
+        const { meta, session } = this.liveOf(def);
+        const d = session.dialect;
+        const [columns, indexes] = await Promise.all([meta.forTable(node.schema, node.name, 'columns'),
+            meta.forTable(node.schema, node.name, 'indexes')]);
+        const names = columns.map(c => c.name);
+        // generated columns cannot be written; auto-increment ones are usually left to the server
+        const writable = columns.filter(c => d.editKind(c) !== 'none' && !c.autoIncrement).map(c => c.name);
+        const identity = rowIdentity(columns, indexes);
+        const key = identity ? identity.columns : names;
+        const set = writable.filter(n => !key.includes(n));
+        const sql = {
+            select: () => d.selectFrom(node.schema, node.name, names),
+            insert: () => d.insertTemplate(node.schema, node.name, writable),
+            update: () => d.updateTemplate(node.schema, node.name, set.length ? set : writable, key),
+            delete: () => d.deleteTemplate(node.schema, node.name, key),
+        }[kind]();
+        await this.newConsole(def, node.schema, sql + ';\n');
     }
 
     /** Explorer nodes a command acts on: the multi-selection when the clicked node is part of it. */
@@ -1661,6 +1919,104 @@ class Extension {
         vscode.window.showInformationMessage(`Imported ${chosen.length} connection${chosen.length === 1 ? '' : 's'}.`);
     }
 
+    /**
+     * Go to a table or view by name across the connected databases (nothing connects or asks for a password, unless
+     * no connection is open yet). Tables already loaded show at once; the other schemas load in the background.
+     */
+    async gotoObject() {
+        let lives = [...this.lives.values()].filter(l => l.session.status === 'connected');
+        if (!lives.length) {
+            const def = await this.pickConnection('No connection is open. Connect to');
+            if (!def || !(await this.connectFor(def))) {
+                return;
+            }
+            lives = [this.live(def.id)];
+        }
+        const qp = vscode.window.createQuickPick();
+        qp.placeholder = 'Table or view name in the connected databases';
+        qp.matchOnDescription = true;
+        qp.busy = true;
+        const ddlBtn = { iconPath: new vscode.ThemeIcon('file-code'), tooltip: 'Show DDL' };
+        const selectBtn = { iconPath: new vscode.ThemeIcon('terminal'), tooltip: 'New console with a SELECT' };
+        const items = [];
+        let timer = null;
+        const flush = () => {
+            timer = null;
+            qp.items = items.slice().sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+        };
+        const add = (l, schema, tables) => {
+            const where = [l.session.hasDatabases ? l.session.database : '', schema].filter(Boolean).join('.');
+            for (const t of tables) {
+                items.push({
+                    label: `$(${t.kind === 'view' ? 'eye' : 'table'}) ${t.name}`,
+                    description: `${l.def.name}: ${where}`,
+                    buttons: [ddlBtn, selectBtn],
+                    sortKey: `${t.name.toLowerCase()}\0${l.def.name}\0${where}`,
+                    node: { connId: l.def.id, database: l.session.database, schema, name: t.name, kind: t.kind },
+                });
+            }
+            if (!timer) {
+                timer = setTimeout(flush, 100);
+            }
+        };
+        const act = (item, how) => {
+            qp.hide();
+            const n = item.node;
+            if (how === 'ddl') {
+                return this.showDdl(n);
+            }
+            if (how === 'select') {
+                return this.generate(n, 'select');
+            }
+            return this.openTable(this.defOf(n), n.schema, n.name, n.kind);
+        };
+        const run = (item, how) => Promise.resolve().then(() => act(item, how)).catch(err =>
+            vscode.window.showErrorMessage(String(err && err.message || err)));
+        qp.onDidAccept(() => qp.selectedItems[0] && run(qp.selectedItems[0]));
+        qp.onDidTriggerItemButton(e => run(e.item, e.button === ddlBtn ? 'ddl' : 'select'));
+        let closed = false;
+        qp.onDidHide(() => {
+            closed = true;
+            qp.dispose();
+        });
+        qp.show();
+        // a few schemas at a time, so a server with hundreds of schemas does not get hundreds of queries at once
+        const jobs = [];
+        await Promise.all(lives.map(async l => {
+            try {
+                const schemas = await l.meta.schemas();
+                for (const sch of schemas) {
+                    if (!sch.system && schemaVisible(l.def.schemaFilter, sch.name)) {
+                        jobs.push({ l, schema: sch.name });
+                    }
+                }
+            } catch (err) {
+                this.log(`Go to Object: ${l.def.name}: ${l.session.dialect.describeError(err).message}`);
+            }
+        }));
+        const worker = async () => {
+            while (jobs.length && !closed) {
+                const { l, schema } = jobs.shift();
+                try {
+                    add(l, schema, await l.meta.level(schema, 'tables'));
+                } catch (err) {
+                    this.log(`Go to Object: ${l.def.name}.${schema}: ${l.session.dialect.describeError(err).message}`);
+                }
+            }
+        };
+        await Promise.all([worker(), worker(), worker(), worker()]);
+        if (!closed) {
+            if (timer) {
+                clearTimeout(timer);
+            }
+            flush();
+            qp.busy = false;
+            if (!items.length) {
+                qp.placeholder = 'No tables or views in the connected databases';
+            }
+        }
+    }
+
     async showHistory() {
         const qp = vscode.window.createQuickPick();
         qp.placeholder = 'Search query history';
@@ -1757,12 +2113,9 @@ class Extension {
                 await this.newConsole(def, node && node.schema);
             }
         });
-        reg('db4code.generateSelect', async node => {
-            const def = this.defOf(node);
-            const { meta, session } = this.liveOf(def);
-            const cols = (await meta.forTable(node.schema, node.name, 'columns')).map(x => x.name);
-            await this.newConsole(def, node.schema, session.dialect.selectFrom(node.schema, node.name, cols) + ';\n');
-        });
+        for (const kind of ['select', 'insert', 'update', 'delete']) {
+            reg(`db4code.generate${kind[0].toUpperCase()}${kind.slice(1)}`, node => this.generate(node, kind));
+        }
         reg('db4code.showDdl', node => this.showDdl(node));
         reg('db4code.copyName',
             node => vscode.env.clipboard.writeText(node.kind === 'schema' ? node.schema
@@ -1781,6 +2134,11 @@ class Extension {
             const e = editorOf(uri);
             return e && this.run(e, 'explain', typeof offset === 'number' ? offset : undefined);
         });
+        reg('db4code.explainRaw', (uri, offset) => {
+            const e = editorOf(uri);
+            return e && this.run(e, 'explainRaw', typeof offset === 'number' ? offset : undefined);
+        });
+        reg('db4code.gotoObject', () => this.gotoObject());
         reg('db4code.cancel', () => this.cancel());
         reg('db4code.selectConnection', () => {
             const e = vscode.window.activeTextEditor;
@@ -1807,14 +2165,12 @@ class Extension {
         }
         reg('db4code.results.openValue', arg => menu(arg, { action: 'openValue' }));
         reg('db4code.results.recordView', () => this.results.request({ type: 'menu', action: 'recordView' }));
+        reg('db4code.results.goToReferenced', arg => menu(arg, { action: 'referenced' }));
+        reg('db4code.results.showReferencing', arg => menu(arg, { action: 'referencing' }));
+        // editing actions act on the table editor or on an editable result, whichever grid the menu came from
         for (const action of ['editCell', 'addRow', 'cloneRow', 'deleteRows', 'setNull', 'setDefault', 'loadFile',
             'revertSelected', 'submit']) {
-            reg(`db4code.table.${action}`, () => {
-                const ed = activeTableEditor();
-                if (ed) {
-                    ed.request({ type: 'menu', action });
-                }
-            });
+            reg(`db4code.table.${action}`, arg => menu(arg, { action }));
         }
         reg('db4code.modifyTable', node => openDesigner(this, this.defOf(node), node.schema, node.name));
         reg('db4code.newTable', node => openDesigner(this, this.defOf(node), node.schema, null));

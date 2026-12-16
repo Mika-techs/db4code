@@ -132,3 +132,28 @@ test('fetchPage refuses statements that are not a plain SELECT', async () => {
     assert.deepStrictEqual(s.sent, []);
     assert.strictEqual(events[0].level, 'error');
 });
+
+test('Explain plan runs EXPLAIN FORMAT=JSON and emits the tree instead of a grid', async () => {
+    const json = JSON.stringify({ query_block: { select_id: 1, table: { table_name: 't', access_type: 'ALL' } } });
+    const s = fakeSession({}, async (sql, h) => {
+        h.onColumns([{ name: 'EXPLAIN' }]);
+        h.onRows([[json]]);
+    });
+    const { res, events } = await run(s, 'SELECT * FROM t', { explain: 'plan' });
+    assert.strictEqual(res.failed, false);
+    assert.deepStrictEqual(s.sent, ['EXPLAIN FORMAT=JSON SELECT * FROM t']);
+    assert.ok(!events.some(e => e.type === 'result-start'));
+    const plan = events.find(e => e.type === 'plan');
+    assert.strictEqual(plan.raw, json);
+    assert.strictEqual(plan.plan.root.children[0].label, 't (ALL)');
+});
+
+test('a plan that cannot be read is an error that points to the raw explain', async () => {
+    const s = fakeSession({}, async (sql, h) => {
+        h.onColumns([{ name: 'EXPLAIN' }]);
+        h.onRows([['nonsense']]);
+    });
+    const { res, events } = await run(s, 'SELECT 1', { explain: 'plan' });
+    assert.strictEqual(res.failed, true);
+    assert.match(events.at(-1).text, /Explain Plan \(Raw\)/);
+});

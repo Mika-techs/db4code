@@ -2,7 +2,7 @@
 
 A MySQL / MariaDB and PostgreSQL database tool window for VS Code, modeled on the Database tool window of JetBrains IDEs.
 
-**Status: in development (milestone M7, PostgreSQL).** Not published yet; install from a local `.vsix`.
+**Status: in development (milestone M8, IntelliJ parity).** Not published yet; install from a local `.vsix`.
 
 ## What works
 
@@ -18,11 +18,14 @@ A MySQL / MariaDB and PostgreSQL database tool window for VS Code, modeled on th
 - **SSH tunnel** with password, private key or SSH agent; the server's host key is checked.
 - **Import** from a Database Client export (`database-client-config.json`) or IntelliJ (`.idea/dataSources.xml`).
 - **Database Explorer**: connection → schema → Tables / Views / Routines / Triggers / Events → Columns / Indexes /
-  Foreign keys / Triggers, loaded lazily with one query per level and schema. New Console, Generate SELECT, Show DDL,
-  Copy Name, Refresh, Connect / Disconnect / Reconnect.
+  Foreign keys / Triggers, loaded lazily with one query per level and schema. New Console, Generate SELECT / INSERT /
+  UPDATE / DELETE (with `:column` parameters), Show DDL, Copy Name, Refresh, Connect / Disconnect / Reconnect.
+- **Go to Table or View…** (`Ctrl+Alt+Shift+N`, or the search icon above the explorer) finds a table or view by name
+  in every connected database and opens it, its DDL, or a console with a SELECT.
 - **SQL consoles**: any `.sql` file can be bound to a connection and schema. Click the connection in the status bar
   to change the schema (or pick another connection). `Ctrl+Enter` runs the statement at the cursor or the selection,
-  `Ctrl+Shift+Enter` or `F5` the whole script, `Alt+Enter` runs `EXPLAIN`. CodeLens "Run" / "Explain" above each
+  `Ctrl+Shift+Enter` or `F5` the whole script, `Alt+Enter` shows the query plan as a tree with costs and rows, full
+  scans and file sorts marked (**Explain Plan (Raw)** shows the plain `EXPLAIN` grid). CodeLens "Run" / "Explain" above each
   statement; in a file without a connection the first Run asks for one. `DELIMITER` and `BEGIN … END` bodies are
   handled. SELECTs without `LIMIT` get `LIMIT 500` (setting `db4code.resultLimit`). Stop cancels with `KILL QUERY`.
 - **Results** panel: one tab per result set plus an Output tab with messages and errors (click the line to jump).
@@ -34,6 +37,12 @@ A MySQL / MariaDB and PostgreSQL database tool window for VS Code, modeled on th
   - **Record** shows one row vertically. Double-click or `Shift+Enter` opens a value: text, indented JSON, images,
     hex, or save to a file.
   - Right-click: **Copy As** TSV, CSV, JSON, Markdown, SQL `INSERT`s or SQL `IN` list.
+  - Selecting several cells shows their sum, average, minimum, maximum and count under the grid (exact for
+    `DECIMAL` and `BIGINT`).
+  - A SELECT of one table that includes the table's key can be **edited in place** with the same keys as the table
+    editor; **Submit** previews the statements and loads the result again.
+  - Right-click **Go to Referenced Row** / **Show Referencing Rows…** follows a foreign key (or a virtual relation
+    from an ER diagram) and opens the other table filtered to the matching rows. The table editor has the same.
 - **Table editor**: **Open Table** (explorer context menu or the table icon) shows a table's rows in an editor tab.
   Double-click, `F2`, `Enter` or typing edits a cell; `Ctrl+Alt+N` / `Ctrl+Alt+D` set NULL / DEFAULT; `Alt+Insert`
   adds a row, `Ctrl+D` clones one, `Delete` marks rows for deletion, `Ctrl+Alt+Z` reverts the selection; pasted TSV

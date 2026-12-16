@@ -78,6 +78,7 @@
          * @param {(row: number, col: number) => void} [opts.onOpen]  cell double-clicked
          * @param {(row: number, col: number) => string} [opts.cellClass]  extra classes of a cell
          * @param {(row: number) => string} [opts.rowClass]  extra classes of a row
+         * @param {() => void} [opts.onSelect]  the selection or the cells in it may have changed
          */
         constructor(host, opts) {
             this.opts = opts || {};
@@ -295,6 +296,10 @@
         }
 
         render() {
+            if (this.opts.onSelect && this.selectionVersion !== this.version) {
+                this.selectionVersion = this.version;
+                this.opts.onSelect();
+            }
             this.body.style.height = this.rows.length * ROW_HEIGHT + 'px';
             const top = Math.max(0, this.scroll.scrollTop);
             const height = this.scroll.clientHeight;
@@ -584,6 +589,33 @@
                 }
             }
             return { rows: [...rows].sort((a, b) => a - b), cols: [...cols].sort((a, b) => a - b) };
+        }
+
+        /**
+         * Values of the selected cells and whether their columns are numeric, for the sums under the grid; null
+         * without a selection, `{ total }` alone when more than `max` cells are selected.
+         */
+        selectedValues(max) {
+            const s = this.selection();
+            if (!s) {
+                return null;
+            }
+            const total = s.rows.length * s.cols.length;
+            if (total > max) {
+                return { total };
+            }
+            const cells = [];
+            const numeric = [];
+            for (const r of s.rows) {
+                const row = this.rows[r];
+                for (const c of s.cols) {
+                    if (row && this.isSelected(r, c)) {
+                        cells.push(row[c]);
+                        numeric.push(Boolean(this.columns[c] && this.columns[c].numeric));
+                    }
+                }
+            }
+            return { total: cells.length, cells, numeric };
         }
 
         /** Selected cells as TSV, header-less. */

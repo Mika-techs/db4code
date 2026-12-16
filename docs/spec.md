@@ -61,12 +61,14 @@ Each area lists what it must do and the **acceptance** check for "done".
 - Loads lazily from `information_schema`, with one query per level per schema (not per table).
 - Refresh on a connection, a schema or a single table.
 - Filter-as-you-type over the loaded tree.
+- Go to Table or View… (`Ctrl+Alt+Shift+N`, search icon in the view title) finds a table or view by name across the
+  connected databases (decision 59).
 - Context actions:
   - Open Table (data editor)
   - New Console
   - Show DDL
   - Copy Name / Copy Qualified Name
-  - Generate SELECT / INSERT / UPDATE / DELETE
+  - Generate SELECT / INSERT / UPDATE / DELETE (a submenu, decision 60)
   - Modify Table (designer)
   - ER Diagram
   - Export Data
@@ -84,7 +86,8 @@ Each area lists what it must do and the **acceptance** check for "done".
 - Running:
   - `Ctrl+Enter` runs the statement under the cursor (or the selection).
   - `Ctrl+Shift+Enter` runs the whole script.
-  - `Alt+Enter` runs `EXPLAIN` / `EXPLAIN ANALYZE`.
+  - `Alt+Enter` shows the plan of the statement as a tree (decision 55); Explain Plan (Raw) shows the plain
+    `EXPLAIN` grid.
 - Statement splitter: handles strings, quoted identifiers, `--`, `#` and `/* */` comments, `DELIMITER` lines, and
   `BEGIN … END` bodies.
 - Parameters: `:name` / `?` placeholders prompt for values, and the last values are remembered per console.
@@ -124,6 +127,10 @@ Each area lists what it must do and the **acceptance** check for "done".
 - Record view: one row shown vertically (a toggle button, see decision 15).
 - A value editor for long text, JSON (formatted) and BLOB (load / save file).
 - Copy as TSV (default, so it pastes into Excel), CSV, JSON, Markdown table, SQL `INSERT`s, or SQL `IN (…)` list.
+- Selected cells show Sum / Avg / Min / Max / Count under the grid, here and in the table editor (decision 56).
+- Go to Referenced Row / Show Referencing Rows… follow a foreign key or virtual relation from a cell, here and in
+  the table editor (decision 57).
+- A result of one table that includes a row key can be edited in place like the table editor (decision 54).
 - **Acceptance:** `SELECT` of 100 000 rows × 20 columns scrolls smoothly; `BIGINT UNSIGNED` max and
   `DECIMAL(30,10)` show exactly; copy → paste into LibreOffice Calc keeps the columns.
 
@@ -241,6 +248,9 @@ Each area lists what it must do and the **acceptance** check for "done".
 | `src/format.js` | Format SQL statement by statement |
 | `src/language.js` | completion, hover, definition and formatting providers |
 | `src/editing.js` | pending changes → parameterized DML, row identity |
+| `src/result-edits.js` | whether a console result can be edited, and how its columns map to the table (pure) |
+| `src/navigation.js` | foreign-key targets of a cell and the values to match (pure) |
+| `src/dialect/plan.js` | EXPLAIN JSON (MySQL, MariaDB, PostgreSQL) → one plan tree |
 | `src/table-editor.js` | table editor tab (host side) |
 | `src/designer.js` | table designer tab (host side) |
 | `src/erd.js`, `src/erd-model.js` | ER diagram tab (host side) and what it shows (pure) |
@@ -254,6 +264,8 @@ Each area lists what it must do and the **acceptance** check for "done".
 | `src/ssh.js` | SSH tunnel |
 | `src/history.js` | query history store |
 | `media/grid.js`, `media/grid.css` | virtual grid, shared by results, table editor and import preview |
+| `media/edits.js`, `media/edits.css` | pending-change editor, shared by the table editor and editable results |
+| `media/aggregate.js` | exact sums and averages of selected cells (also loaded by tests) |
 | `media/results.js`, `media/table-editor.js`, `media/designer.js`, `media/erd.js`, `media/connection.js` | webviews |
 | `media/vendor/` | `elk.bundled.js`, nothing else unless agreed |
 | `test/` | `node:test` suites |
@@ -284,12 +296,16 @@ Node so the tests can load it.
     editKind(column), checkValue(column, text), paramValue(column, text),
     insertRow / updateRow / deleteRow(schema, table, …) -> { sql, values }, previewSql(sql, values),
     beginStatement(), commitStatement(), rollbackStatement(),
+    // M8
+    explainPlan(sql), parsePlan(json) -> { root, maxCost },
+    insertTemplate / updateTemplate / deleteTemplate(schema, table, …), matchCondition(pairs),
     keywords, functions, typeMapping
 }
 ```
 
 MySQL and MariaDB share `mysql.js` and differ only by flags read from `SELECT VERSION()`. PostgreSQL is `pg.js`; it
 adds `listDatabases`, `listSequences`, `hasDatabases` and `schemaFolders`, and `setAutocommit` returns null (decision 48).
+`listSchemas` marks system schemas (`system: true`) on both.
 
 The interface is enforced strictly (it was from M1 on, before PostgreSQL arrived):
 
@@ -354,6 +370,14 @@ Times are rough, assuming Claude writes the code and the user tests between mile
 | M5 | Show DDL, table designer, Truncate / Drop in the explorer, ER diagram with virtual relations, SVG/PNG export | – |
 | M6 | Export/import (CSV, JSON, SQL, dump, CSV import, run SQL file), SSH tunnel, IntelliJ dataSources import | feature parity with the "daily driver" level → v1.0.0 |
 | M7 | PostgreSQL dialect (after v1): every v1 feature on PostgreSQL 13+, database level in the explorer | works against Azure Database for PostgreSQL |
+| M8 | IntelliJ parity for daily use: foreign-key navigation, Go to Table or View, visual explain, sums of selected cells, Generate INSERT / UPDATE / DELETE, editing console results | the IntelliJ features used most every day are there |
+
+**Candidates after M8** (IntelliJ has them, nothing decided yet; non-goals in section 1 stay non-goals): Find Usages
+of a table; connection folders; users and grants editor; live templates; create dialogs for views, routines and
+triggers, and editing their DDL in place; session / process list; client-side filter and pivot; comparing two
+results; charts; extractor scripts; XLSX / HTML / XML export (decision 4 says no XLSX); copying tables between
+connections; `pg_restore` of custom-format dumps; Explain Analyze as a tree; diagram extras (notes, saved views);
+IAM / Kerberos login; keep-alive pings; other databases (SQLite, SQL Server).
 
 ## 7. Decisions
 
@@ -597,3 +621,36 @@ Times are rough, assuming Claude writes the code and the user tests between mile
     `--no-owner --no-privileges`, the password in a private passfile (`PGPASSFILE`) and the SSL mode in
     `PGSSLMODE`; its file keeps the schema name and restores into that schema. A pg_dump older than the server
     is refused before it starts, since pg_dump cannot dump newer servers.
+54. **Editing console results (M8):** a sortable SELECT whose columns all come from one table (by the driver's
+    column origin), which includes a row key (decision 22) and is not a view or on a read-only connection, gets the
+    table editor's tools: + / − / Submit / Revert above the grid, the same keys, value checks and preview. Columns
+    computed by the query, and a table column selected twice, stay read-only and say why. Otherwise a banner names
+    the reason (for a missing key: which columns to add to the query). Submit runs on its own connection of the
+    session (not the console's, so a manual transaction there is not touched), in one transaction, then runs the
+    result again with its sort and filter. A new run, a refetch (sort, filter, Fetch more) or closing the tab with
+    pending changes asks first. Load from File is not offered in results.
+55. **Visual explain:** Explain runs `EXPLAIN FORMAT=JSON` (MySQL, MariaDB) or `EXPLAIN (FORMAT JSON)` (PostgreSQL)
+    and shows a tree in a result tab: operation, table and access method, key and condition, cost with a bar
+    relative to the most expensive node, and rows. Full table scans, file sorts and temporary tables are marked ⚠.
+    Raw JSON and Copy are buttons. When the JSON cannot be read the error points to Explain Plan (Raw), which shows
+    plain `EXPLAIN` as a grid. Explain Analyze is not offered (it runs the statement).
+56. **Sums of selected cells** are worked out in the webview on the exact text: decimals and whole numbers as
+    scaled BigInt, so `DECIMAL` and `BIGINT` sums are exact; the average has 6 more decimals than the inputs,
+    rounded half away from zero. Values with an exponent make the result approximate (marked ≈). Text cells only
+    count. Nothing shows for fewer than 2 cells; more than 200 000 cells show the count only.
+57. **Foreign-key navigation:** Go to Referenced Row on a column of a foreign key opens the referenced table in a
+    table editor filtered with WHERE on the key values; Show Referencing Rows… lists the keys that point to the
+    row's table (those over the column first) and opens the chosen table filtered the same way. Virtual relations
+    from ER diagrams count as foreign keys. Referencing tables are looked up in the same schema only. A NULL key
+    value or a key column missing from the row says so instead. An open editor of the target table takes the new
+    filter (asking first if it has pending changes).
+58. **System schemas** (`information_schema`, `mysql`, `performance_schema`, `sys`; `pg_catalog` and
+    `information_schema` on PostgreSQL) are flagged by the dialect and left out of Go to Table or View.
+59. **Go to Table or View** searches only connected sessions, so it never asks for a password; with none connected it
+    first asks which connection to open. It loads the table lists of the visible non-system schemas, four at a time,
+    and fills the list as they arrive. Enter opens the table editor; the item buttons show the DDL or open a console
+    with a SELECT.
+60. **Generate** (explorer submenu) opens a console with a statement template: SELECT for tables and views; INSERT
+    (without generated and auto-increment columns), UPDATE (non-key columns set, WHERE on the row key) and DELETE
+    (WHERE on the row key) for tables. Without a row key all columns go in the WHERE. Values are `:column`
+    parameters (decision 19), or `?` for names that are not plain identifiers.

@@ -124,3 +124,16 @@ a:hover, .link:hover {
     display: flex;
     gap: 8px;
 }
+
+/* sums of the selected cells under a grid */
+
+.sums {
+    padding: 2px 8px;
+    text-align: right;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--vscode-descriptionForeground, #999);
+    border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
+    user-select: text;
+}

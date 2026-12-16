@@ -171,4 +171,47 @@ function names(o) {
     return { identNeedsQuote, writeIdent };
 }
 
-module.exports = { statements, names };
+/**
+ * Statement templates for the explorer's Generate actions and WHERE conditions for jumping between rows. Both
+ * dialects write them the same way; quoting and literals come from the dialect.
+ * @param {object} o
+ * @param {(name: string) => string} o.quoteIdent
+ * @param {(schema: string|null, name: string) => string} o.qualify
+ * @param {(cell: any, numeric: boolean) => string} o.sqlLiteral
+ */
+function templates(o) {
+    // `:name` asks for the value when the console runs it; names the tokenizer cannot read as one get `?`
+    const param = name => (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? ':' + name : '?');
+
+    function insertTemplate(schema, table, columns) {
+        return `INSERT INTO ${o.qualify(schema, table)} (${columns.map(o.quoteIdent).join(', ')})\n` +
+            `VALUES (${columns.map(param).join(', ')})`;
+    }
+
+    function updateTemplate(schema, table, columns, keyColumns) {
+        const set = columns.map(c => `${o.quoteIdent(c)} = ${param(c)}`).join(',\n    ');
+        return `UPDATE ${o.qualify(schema, table)}\nSET ${set}\nWHERE ${keyMatch(keyColumns)}`;
+    }
+
+    function deleteTemplate(schema, table, keyColumns) {
+        return `DELETE\nFROM ${o.qualify(schema, table)}\nWHERE ${keyMatch(keyColumns)}`;
+    }
+
+    function keyMatch(columns) {
+        return columns.map(c => `${o.quoteIdent(c)} = ${param(c)}`).join('\n  AND ');
+    }
+
+    /**
+     * Condition matching columns to values, for the WHERE field of a table editor.
+     * @param {{column: string, value: any, numeric?: boolean}[]} pairs  value: a result cell (null: IS NULL)
+     */
+    function matchCondition(pairs) {
+        return pairs.map(p => (p.value === null || p.value === undefined
+            ? `${o.quoteIdent(p.column)} IS NULL`
+            : `${o.quoteIdent(p.column)} = ${o.sqlLiteral(p.value, Boolean(p.numeric))}`)).join(' AND ');
+    }
+
+    return { insertTemplate, updateTemplate, deleteTemplate, matchCondition };
+}
+
+module.exports = { statements, names, templates };

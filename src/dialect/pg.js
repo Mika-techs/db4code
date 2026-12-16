@@ -8,6 +8,7 @@ const Cursor = require('pg-cursor');
 const sqlFormatter = require('sql-formatter');
 const { tokenize, significant } = require('../tokenizer');
 const common = require('./common');
+const { parsePgPlan } = require('./plan');
 
 const lex = {
     stringQuotes: ["'"],
@@ -451,10 +452,11 @@ async function listDatabases(db) {
 }
 
 async function listSchemas(db) {
-    const r = await db.query('SELECT nspname AS name FROM pg_namespace ' +
+    const r = await db.query(`SELECT nspname AS name, nspname IN ${SYSTEM_SCHEMAS} AS system FROM pg_namespace ` +
         "WHERE nspname NOT LIKE 'pg\\_toast%' AND nspname NOT LIKE 'pg\\_temp\\_%' " +
         `ORDER BY nspname IN ${SYSTEM_SCHEMAS}, nspname`);
-    return r.rows.map(x => ({ name: String(x.name) }));
+    // system: catalog schemas, left out where only user objects matter (Go to Object)
+    return r.rows.map(x => ({ name: String(x.name), system: x.system === true || x.system === 'true' }));
 }
 
 async function listTables(db, schema) {
@@ -801,6 +803,11 @@ function explain(sql) {
     return 'EXPLAIN ' + sql;
 }
 
+/** EXPLAIN whose single value is the plan as JSON, for the visual plan. */
+function explainPlan(sql) {
+    return 'EXPLAIN (FORMAT JSON) ' + sql;
+}
+
 function selectFrom(schema, table, columns) {
     const cols = columns && columns.length ? columns.map(c => quoteIdent(c)).join(', ') : '*';
     return `SELECT ${cols}\nFROM ${qualify(schema, table)}`;
@@ -1093,12 +1100,14 @@ TO_TIMESTAMP TRANSLATE TRIM TRUNC UNNEST UPPER VERSION WIDTH_BUCKET`.split(/\s+/
 const { identNeedsQuote, writeIdent } = common.names({
     quoteIdent, keywords: () => reserved, plain: /^[a-z_][a-z0-9_$]*$/,
 });
+const generate = common.templates({ quoteIdent, qualify, sqlLiteral });
 
 const ddl = require('./pg-ddl')({ quoteIdent, quoteString, qualify, writeIdent, routineRef });
 const dumps = require('./pg-dump')({ quoteIdent, quoteString, qualify, lex });
 
 module.exports = {
     ...ddl,
+    ...generate,
     ...dumps,
     id: 'postgres',
     label: 'PostgreSQL',
@@ -1145,6 +1154,8 @@ module.exports = {
     isPlainSelect,
     pageQuery,
     explain,
+    explainPlan,
+    parsePlan: parsePgPlan,
     selectFrom,
     editKind,
     enumValues,

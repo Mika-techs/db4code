@@ -6,7 +6,8 @@ const MAX_MESSAGES = 1000;
 
 class ResultStore {
     constructor() {
-        this.results = new Map(); // id -> { id, events, pinned, spec, rowCount, truncated, done }
+        // id -> { id, events, pinned, spec, rowCount, truncated, done, edit, pending }
+        this.results = new Map();
         this.messages = [];
     }
 
@@ -23,13 +24,25 @@ class ResultStore {
             case 'result-start':
                 this.results.set(event.resultId, {
                     id: event.resultId, events: [event], pinned: false, spec: null, rowCount: 0, truncated: false,
-                    done: false,
+                    done: false, edit: null, pending: 0,
                 });
+                break;
+            case 'plan':
+                this.results.set(event.resultId, {
+                    id: event.resultId, events: [event], pinned: false, spec: null, rowCount: 0, truncated: false,
+                    done: true, edit: null, pending: 0,
+                });
+                break;
+            case 'result-editable':
+                if (r) {
+                    r.edit = event.edit;
+                }
                 break;
             case 'result-reset':
                 if (r) {
                     r.events = [{ ...r.events[0], columns: event.columns, orderBy: event.orderBy, where: event.where }];
                     r.done = false;
+                    r.pending = 0;
                 }
                 break;
             case 'rows':
@@ -69,11 +82,24 @@ class ResultStore {
         this.results.delete(id);
     }
 
+    /** The webview's count of pending changes in an editable result. */
+    setPending(id, count) {
+        const r = this.results.get(id);
+        if (r) {
+            r.pending = count || 0;
+        }
+    }
+
+    /** Results a new run would drop although they hold pending changes. */
+    unpinnedWithChanges() {
+        return [...this.results.values()].filter(r => !r.pinned && r.pending > 0);
+    }
+
     /** Everything the webview needs to rebuild itself. */
     snapshot() {
         return {
             messages: this.messages,
-            results: [...this.results.values()].map(r => ({ pinned: r.pinned, events: r.events })),
+            results: [...this.results.values()].map(r => ({ pinned: r.pinned, events: r.events, edit: r.edit })),
         };
     }
 }
